@@ -1,0 +1,246 @@
+{
+  "id": "niche_protocol_kidney_kpmp_visium",
+  "label": "Kidney KPMP Visium HR/CKD and DMR/CKD, cross-organ niche protocol",
+  "organ": "kidney",
+  "platform": "visium",
+  "run_name": "niche_protocol_kidney_kpmp_visium",
+  "stages": [
+    "niche_protocol"
+  ],
+  "protocol_prepared_dir": "/blue/kejun.huang/vasco.hinostroza/kidney_kpmp/prepared/full",
+  "protocol_abundances_dir": "/blue/kejun.huang/vasco.hinostroza/kidney_kpmp/cell2location/full",
+  "protocol_common_args": [],
+  "protocol_runs": [
+    {
+      "name": "rank",
+      "stage": "select-rank",
+      "args": [
+        "--design",
+        "all"
+      ],
+      "slurm": {
+        "cpus_per_task": 16,
+        "mem": "64G",
+        "time": "12:00:00"
+      }
+    },
+    {
+      "name": "primary",
+      "stage": "compare",
+      "args": [
+        "--rank-file",
+        "{protocol_output_dir}/rank/rank_selection.json",
+        "--control",
+        "HR",
+        "--case",
+        "CKD",
+        "--permutations",
+        "1000",
+        "--shuffles",
+        "100"
+      ],
+      "slurm": {
+        "cpus_per_task": 16,
+        "mem": "96G",
+        "time": "72:00:00"
+      }
+    },
+    {
+      "name": "primary_rank4",
+      "stage": "compare",
+      "args": [
+        "--rank",
+        "4",
+        "--control",
+        "HR",
+        "--case",
+        "CKD",
+        "--permutations",
+        "1000",
+        "--shuffles",
+        "100",
+        "--audit-fold",
+        "-1"
+      ],
+      "slurm": {
+        "cpus_per_task": 16,
+        "mem": "96G",
+        "time": "72:00:00"
+      }
+    },
+    {
+      "name": "primary_repeated",
+      "stage": "compare",
+      "args": [
+        "--rank-file",
+        "{protocol_output_dir}/rank/rank_selection.json",
+        "--control",
+        "HR",
+        "--case",
+        "CKD",
+        "--repeat-splits",
+        "10",
+        "--split-folds",
+        "5"
+      ],
+      "slurm": {
+        "cpus_per_task": 4,
+        "mem": "64G",
+        "time": "72:00:00"
+      }
+    },
+    {
+      "name": "primary_tuned_c",
+      "stage": "compare",
+      "args": [
+        "--rank-file",
+        "{protocol_output_dir}/rank/rank_selection.json",
+        "--control",
+        "HR",
+        "--case",
+        "CKD",
+        "--tune-c",
+        "--audit-fold",
+        "-1"
+      ],
+      "slurm": {
+        "cpus_per_task": 4,
+        "mem": "64G",
+        "time": "72:00:00"
+      }
+    },
+    {
+      "name": "primary_tile500",
+      "stage": "compare",
+      "args": [
+        "--rank-file",
+        "{protocol_output_dir}/rank/rank_selection.json",
+        "--control",
+        "HR",
+        "--case",
+        "CKD",
+        "--tile-um",
+        "500",
+        "--shuffles",
+        "100",
+        "--audit-fold",
+        "-1"
+      ],
+      "slurm": {
+        "cpus_per_task": 16,
+        "mem": "96G",
+        "time": "48:00:00"
+      }
+    },
+    {
+      "name": "primary_tile2000",
+      "stage": "compare",
+      "args": [
+        "--rank-file",
+        "{protocol_output_dir}/rank/rank_selection.json",
+        "--control",
+        "HR",
+        "--case",
+        "CKD",
+        "--tile-um",
+        "2000",
+        "--shuffles",
+        "100",
+        "--audit-fold",
+        "-1"
+      ],
+      "slurm": {
+        "cpus_per_task": 16,
+        "mem": "96G",
+        "time": "48:00:00"
+      }
+    },
+    {
+      "name": "living_donor",
+      "stage": "compare",
+      "args": [
+        "--rank-file",
+        "{protocol_output_dir}/rank/rank_selection.json",
+        "--design",
+        "living_donor",
+        "--control",
+        "HR",
+        "--case",
+        "CKD",
+        "--permutations",
+        "1000",
+        "--shuffles",
+        "100",
+        "--audit-fold",
+        "-1"
+      ],
+      "slurm": {
+        "cpus_per_task": 16,
+        "mem": "96G",
+        "time": "72:00:00"
+      }
+    },
+    {
+      "name": "dmr",
+      "stage": "compare",
+      "args": [
+        "--rank-file",
+        "{protocol_output_dir}/rank/rank_selection.json",
+        "--design",
+        "dmr",
+        "--control",
+        "DMR",
+        "--case",
+        "CKD",
+        "--permutations",
+        "1000",
+        "--shuffles",
+        "100",
+        "--audit-fold",
+        "-1"
+      ],
+      "slurm": {
+        "cpus_per_task": 16,
+        "mem": "96G",
+        "time": "72:00:00"
+      }
+    },
+    {
+      "name": "dmr_clean",
+      "stage": "compare",
+      "args": [
+        "--rank-file",
+        "{protocol_output_dir}/rank/rank_selection.json",
+        "--design",
+        "dmr_clean",
+        "--control",
+        "DMR",
+        "--case",
+        "CKD",
+        "--permutations",
+        "1000",
+        "--shuffles",
+        "100",
+        "--audit-fold",
+        "-1"
+      ],
+      "slurm": {
+        "cpus_per_task": 16,
+        "mem": "96G",
+        "time": "72:00:00"
+      }
+    }
+  ],
+  "provenance": "deliverables/kidney_kpmp_visium/hpg_submit_kidney_protocol.sh; inputs from scripts/niche_protocol_inputs/kidney/",
+  "report_notes": "",
+  "slurm": {
+    "enabled": true,
+    "job_name": "niche_protocol_kidney_kpmp_visium",
+    "account": "kejun.huang",
+    "qos": "kejun.huang-b",
+    "cpus_per_task": 16,
+    "mem": "64gb",
+    "time": "48:00:00",
+    "conda_env": "/blue/kejun.huang/vasco.hinostroza/nicherunner/conda/envs/ibd_cosmx_k4"
+  }
+}

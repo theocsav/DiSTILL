@@ -117,6 +117,40 @@ The following remain valid as supporting utilities rather than pipeline entrypoi
 
 These scripts are compatible with the app model because they operate on artifacts, not on the orchestration contract.
 
+## Cross-organ Visium protocol (December 2026)
+
+The cross-organ thesis analysis (the skin SSc protocol applied to skin, brain, kidney and placenta Visium)
+used to run from ad hoc HPG shell scripts in the git-ignored `deliverables/` folder. It now follows the
+canonical path, as two stages added to the stage vocabulary above:
+
+- `visium_cell2loc`: section-wise cell2location with one frozen reference
+- `niche_protocol`: KL-NMF rank sweep and the C/E/G comparison with its robustness checks
+
+Presets are `presets/niche_protocol_*.json`, one or two per organ. `scripts/submit_niche_protocol.py` submits
+a generated run as one SLURM job per protocol run, or per section for deconvolution. Details:
+[NICHE_PROTOCOL.md](NICHE_PROTOCOL.md).
+
+The `deliverables/` submit scripts (`hpg_submit_*_protocol.sh`, `hpg_submit_*_robustness.sh`) are now
+legacy launchers. Each preset's `provenance` field names the script it replaces.
+
+### Reproduction
+
+Checked on 2026-12-19. Three published runs were regenerated through the presets on HiPerGator: the runner made
+each run, and `scripts/submit_niche_protocol.py` submitted it as jobs 55980363-65. The runs left out the
+permutation and shuffle tests, which do not change the held-out predictions.
+
+| Run | Published output | Metrics (8 arms) | Held-out predictions | Selected genes |
+|---|---|---|---|---|
+| skin checks_k9 | `skin_shared/robustness/checks_k9` | identical | 112 of 112 identical | identical |
+| skin physical_1000 | `skin_shared/robustness/physical_1000` | identical | 112 of 112 identical | identical |
+| kidney HR vs CKD primary | `kidney_kpmp/protocol/primary` | identical | 968 of 968 identical | identical |
+
+The maximum absolute difference was 0 for every metric (balanced accuracy, AUC, log loss, recalls, confusion
+counts, bootstrap SDs) and for every donor probability. The first attempt (jobs 55979104-06) failed: the
+protocol script imports `slide_bootstrap` inside a function, and the stage did not copy that file.
+`slide_bootstrap.py` now ships with the stage, and `tests/test_niche_protocol_stage.py` checks that every
+local import is copied into the run folder.
+
 ## Recommended cleanup policy
 
 Short term:

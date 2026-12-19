@@ -28,7 +28,19 @@ DISCONTINUED_MLP_SCRIPTS = frozenset(
 )
 DEFAULT_FOV_MLP_INPUT_BUILDER = "pipeline_assets/IBD_Build_FOV_MLP_Inputs.py"
 DEFAULT_REPORT_TITLE = "NicheRunner Run Report"
-ALLOWED_STAGES = ("cell2loc_nmf", "cell2loc", "nmf", "post_nmf", "rcausal_mgm", "mlp", "report")
+ALLOWED_STAGES = (
+    "cell2loc_nmf", "cell2loc", "nmf", "post_nmf", "rcausal_mgm", "mlp", "visium_cell2loc", "niche_protocol", "report",
+)
+# Cross-organ Visium protocol (skin SSc protocol applied to other organs). See docs/NICHE_PROTOCOL.md.
+DEFAULT_VISIUM_CELL2LOC_SCRIPT = "pipeline_assets/niche_protocol/visium_section_cell2location.py"
+DEFAULT_NICHE_PROTOCOL_SCRIPT = "pipeline_assets/niche_protocol/run_niche_protocol.py"
+NICHE_PROTOCOL_SUPPORT_FILES = (
+    "scripts/controlled_rank_generic_fov_features.py",
+    "pipeline_assets/niche_protocol/slide_bootstrap.py",
+)
+NICHE_PROTOCOL_RUN_STAGES = ("select-rank", "compare")
+NICHE_PROTOCOL_NAME = re.compile(r"^[A-Za-z0-9_.-]+$")
+NICHE_PROTOCOL_PLACEHOLDER = "{protocol_output_dir}"
 ALLOWED_MODES = ("fixed_k", "elbow_k", "poisson_redundancy_k", "poisson_cumulative_improvement_k")
 
 
@@ -228,6 +240,11 @@ def validate_cli_config(config, root, check_paths=True):
                 "pipeline_assets/IBD_MLP_LeakageSafe.py. See docs/MLP_EVALUATION_AND_LEAKAGE.md."
             )
 
+    if "visium_cell2loc" in stages:
+        errors.extend(validate_visium_cell2loc_config(config, root, check_paths))
+    if "niche_protocol" in stages:
+        errors.extend(validate_niche_protocol_config(config, root, check_paths))
+
     # Causal rows are FOVs, but disease state is a patient-level attribute, so FOVs
     # from one patient are not independent observations.
     if "rcausal_mgm" in stages:
@@ -258,6 +275,152 @@ def validate_cli_config(config, root, check_paths=True):
         warnings.append("slurm.enabled is true but slurm.conda_env is missing.")
 
     return errors, warnings
+
+
+def validate_visium_cell2loc_config(config, root, check_paths=True):
+    errors = []
+    project = config.get("visium_project_root")
+    reference = config.get("visium_reference_name")
+    if not project:
+        errors.append("visium_cell2loc requires visium_project_root.")
+    if not reference:
+        errors.append("visium_cell2loc requires visium_reference_name (an h5ad under <visium_project_root>/prepared/).")
+    if config.get("visium_cell2loc_accelerator", "gpu") not in ("gpu", "cpu"):
+        errors.append("visium_cell2loc_accelerator must be 'gpu' or 'cpu'.")
+    script = resolve_template(root, config.get("visium_cell2loc_script_path", DEFAULT_VISIUM_CELL2LOC_SCRIPT))
+    if check_paths:
+        if not script.exists():
+            errors.append(f"visium_cell2loc script not found: {script}")
+        if project and reference and not (Path(project) / "prepared" / reference).exists():
+            errors.append(f"Path does not exist: {Path(project) / 'prepared' / reference}")
+        sections = config.get("visium_sections_file") or (str(Path(project) / "sections.txt") if project else None)
+        if sections and not Path(sections).exists():
+            errors.append(f"Path does not exist: visium_sections_file -> {sections}")
+    return errors
+
+
+def validate_niche_protocol_config(config, root, check_paths=True):
+    errors = []
+    for key in ("protocol_prepared_dir", "protocol_abundances_dir"):
+        value = config.get(key)
+        if not value:
+            errors.append(f"niche_protocol requires {key}.")
+        elif check_paths and key == "protocol_prepared_dir" and not Path(value).exists():
+            errors.append(f"Path does not exist: {key} -> {value}")
+    common = config.get("protocol_common_args", [])
+    if not isinstance(common, list) or not all(isinstance(a, str) for a in common):
+        errors.append("protocol_common_args must be a list of strings.")
+        common = []
+    runs = config.get("protocol_runs")
+    if not isinstance(runs, list) or not runs:
+        return errors + ["niche_protocol requires protocol_runs: a non-empty list of {name, stage, args}."]
+    seen = []
+    for index, run in enumerate(runs):
+        label = f"protocol_runs[{index}]"
+        if not isinstance(run, dict):
+            errors.append(f"{label} must be an object.")
+            continue
+        name, stage, args = run.get("name"), run.get("stage", "compare"), run.get("args", [])
+        if not isinstance(name, str) or not NICHE_PROTOCOL_NAME.match(name):
+            errors.append(f"{label}.name must match {NICHE_PROTOCOL_NAME.pattern}.")
+            continue
+        if name in seen:
+            errors.append(f"Duplicate protocol run name: {name}")
+        if stage not in NICHE_PROTOCOL_RUN_STAGES:
+            errors.append(f"{label}.stage must be one of {', '.join(NICHE_PROTOCOL_RUN_STAGES)}.")
+        if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
+            errors.append(f"{label}.args must be a list of strings.")
+            args = []
+        joined = list(common) + list(args)
+        if stage == "compare" and "--rank" not in joined and "--rank-file" not in joined:
+            errors.append(f"{label} ({name}): compare needs --rank or --rank-file.")
+        for arg in joined:
+            if arg.startswith(NICHE_PROTOCOL_PLACEHOLDER + "/"):
+                ref = arg[len(NICHE_PROTOCOL_PLACEHOLDER) + 1:].split("/", 1)[0]
+                if ref not in seen:
+                    errors.append(f"{label} ({name}) uses output of '{ref}', which is not an earlier protocol run.")
+        if "--jobs" in joined:
+            errors.append(f"{label} ({name}): --jobs is set by the stage from SLURM_CPUS_PER_TASK; remove it.")
+        seen.append(name)
+    script = resolve_template(root, config.get("protocol_script_path", DEFAULT_NICHE_PROTOCOL_SCRIPT))
+    if check_paths and not script.exists():
+        errors.append(f"niche_protocol script not found: {script}")
+    return errors
+
+
+def build_visium_cell2loc_script(config, script_copy: Path, output_dir: str) -> str:
+    project = norm_path(str(config["visium_project_root"]))
+    logs = norm_path(str(Path(output_dir) / "logs"))
+    sections = norm_path(str(config.get("visium_sections_file") or Path(project) / "sections.txt"))
+    accelerator = config.get("visium_cell2loc_accelerator", "gpu")
+    base = (f'"$PY" {shell_quote(script_copy)} {shell_quote(project)} '
+            f'--reference-name {shell_quote(config["visium_reference_name"])} --accelerator {shell_quote(accelerator)}')
+    return "\n".join([
+        "#!/usr/bin/env bash",
+        "# Section-wise cell2location: frozen reference once, then each section on its own.",
+        "# NICHERUNNER_C2L_PART=reference|sections|all (default all). Under a SLURM array, 'sections' runs only",
+        "# the section on line SLURM_ARRAY_TASK_ID (0-based) of the sections file.",
+        "set -euo pipefail",
+        'PY=${NICHERUNNER_PYTHON:-python}',
+        'PART=${NICHERUNNER_C2L_PART:-all}',
+        f"SECTIONS={shell_quote(sections)}",
+        f"LOGS={shell_quote(logs)}",
+        'TAG=${SLURM_JOB_ID:-local}${SLURM_ARRAY_TASK_ID:+_$SLURM_ARRAY_TASK_ID}',
+        'mkdir -p "$LOGS"',
+        'if [ "$PART" = reference ] || [ "$PART" = all ]; then',
+        f'  {base} --reference-only > "$LOGS/c2l_reference_$TAG.log" 2>&1 '
+        '|| { echo "reference fit failed; see $LOGS/c2l_reference_$TAG.log" >&2; exit 1; }',
+        "fi",
+        'if [ "$PART" = sections ] || [ "$PART" = all ]; then',
+        '  mapfile -t ids < <(grep . "$SECTIONS")',
+        '  if [ -n "${SLURM_ARRAY_TASK_ID:-}" ] && [ "$PART" = sections ]; then ids=("${ids[$SLURM_ARRAY_TASK_ID]}"); fi',
+        '  for section in "${ids[@]}"; do',
+        f'    {base} --section "$section" > "$LOGS/c2l_${{section}}_$TAG.log" 2>&1 '
+        '|| { echo "section $section failed; see $LOGS/c2l_${section}_$TAG.log" >&2; exit 1; }',
+        "  done",
+        "fi",
+        "",
+    ])
+
+
+def build_niche_protocol_script(config, script_copy: Path, output_dir: str) -> tuple[str, str]:
+    protocol_out = norm_path(str(config.get("protocol_output_dir") or Path(output_dir) / "niche_protocol"))
+    fixed = ["--prepared", norm_path(str(config["protocol_prepared_dir"])),
+             "--abundances", norm_path(str(config["protocol_abundances_dir"]))]
+    common = list(config.get("protocol_common_args", []))
+    lines = [
+        "#!/usr/bin/env bash",
+        "# Cross-organ niche protocol (skin SSc protocol). One block per protocol run, in preset order.",
+        "# NICHERUNNER_PROTOCOL_RUNS=name1,name2 runs only those (for one HPG job per run). An existing run",
+        "# directory stops the stage: results are never overwritten.",
+        "set -euo pipefail",
+        "export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1",
+        'PY=${NICHERUNNER_PYTHON:-python}',
+        'JOBS=${SLURM_CPUS_PER_TASK:-1}',
+        f"OUT={shell_quote(protocol_out)}",
+        f"LOGS={shell_quote(norm_path(str(Path(output_dir) / 'logs')))}",
+        'TAG=${SLURM_JOB_ID:-local}',
+        'ONLY=",${NICHERUNNER_PROTOCOL_RUNS:-},"',
+        'want() { [ "$ONLY" = ",," ] || [[ "$ONLY" == *",$1,"* ]]; }',
+        'mkdir -p "$OUT" "$LOGS"',
+        "",
+    ]
+    for run in config["protocol_runs"]:
+        name, stage = run["name"], run.get("stage", "compare")
+        args = [a.replace(NICHE_PROTOCOL_PLACEHOLDER, protocol_out) for a in fixed + common + list(run.get("args", []))]
+        rendered = " ".join(shell_quote(a) for a in args)
+        lines += [
+            f"if want {shell_quote(name)}; then",
+            f'  if [ -e "$OUT/{name}" ]; then echo "$OUT/{name} already exists; move it before rerunning." >&2; exit 1; fi',
+            f'  echo ">>> protocol run {name} ({stage}) started: $(date)"',
+            f'  "$PY" {shell_quote(script_copy)} {stage} "$OUT/{name}" {rendered} --jobs "$JOBS" '
+            f'> "$LOGS/protocol_{name}_$TAG.log" 2>&1 '
+            f'|| {{ echo "protocol run {name} failed; see $LOGS/protocol_{name}_$TAG.log" >&2; exit 1; }}',
+            f'  echo ">>> protocol run {name} finished: $(date)"',
+            "fi",
+        ]
+    lines.append("")
+    return "\n".join(lines), protocol_out
 
 
 def copy_resource(source: Path, run_dir: Path) -> Path:
@@ -1094,6 +1257,32 @@ def main():
                     ).strip(),
                 )
             )
+
+    if "visium_cell2loc" in stages:
+        errors = validate_visium_cell2loc_config(config, root, check_paths=False)
+        if errors:
+            raise ValueError("; ".join(errors))
+        script_source = resolve_template(root, config.get("visium_cell2loc_script_path", DEFAULT_VISIUM_CELL2LOC_SCRIPT))
+        if not script_source.exists():
+            raise FileNotFoundError(f"visium_cell2loc script not found: {script_source}")
+        script_copy = copy_resource(script_source, run_dir_path)
+        stage_script = run_dir_path / "run_visium_cell2loc_stage.sh"
+        write_text(stage_script, build_visium_cell2loc_script(config, script_copy, output_dir))
+        stage_commands.append(("visium_cell2loc", f"bash {shell_quote(stage_script)}"))
+
+    if "niche_protocol" in stages:
+        errors = validate_niche_protocol_config(config, root, check_paths=False)
+        if errors:
+            raise ValueError("; ".join(errors))
+        script_source = resolve_template(root, config.get("protocol_script_path", DEFAULT_NICHE_PROTOCOL_SCRIPT))
+        if not script_source.exists():
+            raise FileNotFoundError(f"niche_protocol script not found: {script_source}")
+        script_copy = copy_resource(script_source, run_dir_path)
+        copy_support_resources(root, run_dir_path, list(NICHE_PROTOCOL_SUPPORT_FILES))
+        text, protocol_out = build_niche_protocol_script(config, script_copy, output_dir)
+        stage_script = run_dir_path / "run_niche_protocol_stage.sh"
+        write_text(stage_script, text)
+        stage_commands.append(("niche_protocol", f"bash {shell_quote(stage_script)}"))
 
     report_script_path = None
     if "report" in stages:

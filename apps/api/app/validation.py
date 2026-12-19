@@ -10,7 +10,15 @@ from .storage import enforce_allowed_path
 
 RAW_STAGE_REQUIRED_KEYS = ("cosmx_h5ad_path", "reference_h5ad_path", "cell_metadata_path")
 PATH_KEYS = RAW_STAGE_REQUIRED_KEYS + ("cosmx_with_nmf_path", "ref_model_dir")
-ALLOWED_STAGES = ("cell2loc_nmf", "post_nmf", "rcausal_mgm", "mlp", "report")
+ALLOWED_STAGES = (
+    "cell2loc_nmf", "post_nmf", "rcausal_mgm", "mlp", "visium_cell2loc", "niche_protocol", "report",
+)
+# Required keys of the cross-organ Visium stages (full checks live in run_pipeline.py; docs/NICHE_PROTOCOL.md).
+STAGE_REQUIRED_KEYS = {
+    "visium_cell2loc": ("visium_project_root", "visium_reference_name"),
+    "niche_protocol": ("protocol_prepared_dir", "protocol_abundances_dir", "protocol_runs"),
+}
+STAGE_PATH_KEYS = {"visium_cell2loc": ("visium_project_root",), "niche_protocol": ("protocol_prepared_dir",)}
 ALLOWED_MODES = ("fixed_k", "elbow_k", "poisson_redundancy_k", "poisson_cumulative_improvement_k")
 DEFAULT_POST_NMF_NOTEBOOK = "pipeline_assets/IBD_Post_NMF_Analysis.ipynb"
 DEFAULT_RCAUSAL_NOTEBOOK = "pipeline_assets/IBD_RCausalMGM_Preparation.ipynb"
@@ -291,10 +299,21 @@ def validate_config(
         errors.append("stages must be a list of stage names.")
         stages = []
 
-    required_keys = list(RAW_STAGE_REQUIRED_KEYS if "cell2loc_nmf" in stages else ("cosmx_h5ad_path",))
+    visium_only = set(stages) <= {"visium_cell2loc", "niche_protocol", "report"}
+    required_keys = list(
+        RAW_STAGE_REQUIRED_KEYS if "cell2loc_nmf" in stages else () if visium_only else ("cosmx_h5ad_path",)
+    )
     for key in required_keys:
         if not config.get(key):
             errors.append(f"Missing required config key: {key}")
+    for stage in ("visium_cell2loc", "niche_protocol"):
+        if stage not in stages:
+            continue
+        for key in STAGE_REQUIRED_KEYS[stage]:
+            if not config.get(key):
+                errors.append(f"Missing required config key for {stage}: {key}")
+        for key in STAGE_PATH_KEYS[stage]:
+            record_path_checks(key, config.get(key))
 
     mode = config.get("mode", "fixed_k")
     if mode == "fixed_k":

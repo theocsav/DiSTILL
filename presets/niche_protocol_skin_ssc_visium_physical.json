@@ -1,0 +1,89 @@
+{
+  "id": "niche_protocol_skin_ssc_visium_physical",
+  "label": "Skin Visium HC/SSc, niche protocol, physical 1 mm tiles (sensitivity)",
+  "organ": "skin",
+  "platform": "visium",
+  "run_name": "niche_protocol_skin_ssc_visium_physical",
+  "stages": [
+    "niche_protocol"
+  ],
+  "protocol_prepared_dir": "/blue/kejun.huang/vasco.hinostroza/skin_shared/physical/prepared",
+  "protocol_abundances_dir": "/blue/kejun.huang/vasco.hinostroza/skin_shared/physical/abund",
+  "protocol_common_args": [
+    "--control",
+    "HC",
+    "--case",
+    "SSc"
+  ],
+  "protocol_runs": [
+    {
+      "name": "physical_1000",
+      "stage": "compare",
+      "args": [
+        "--rank",
+        "9",
+        "--permutations",
+        "1000",
+        "--shuffles",
+        "100",
+        "--audit-fold",
+        "-1"
+      ],
+      "slurm": {
+        "cpus_per_task": 16,
+        "mem": "64G",
+        "time": "24:00:00"
+      }
+    },
+    {
+      "name": "physical_500",
+      "stage": "compare",
+      "args": [
+        "--rank",
+        "9",
+        "--tile-um",
+        "500",
+        "--shuffles",
+        "100",
+        "--audit-fold",
+        "-1"
+      ],
+      "slurm": {
+        "cpus_per_task": 16,
+        "mem": "64G",
+        "time": "24:00:00"
+      }
+    },
+    {
+      "name": "physical_2000",
+      "stage": "compare",
+      "args": [
+        "--rank",
+        "9",
+        "--tile-um",
+        "2000",
+        "--shuffles",
+        "100",
+        "--audit-fold",
+        "-1"
+      ],
+      "slurm": {
+        "cpus_per_task": 16,
+        "mem": "64G",
+        "time": "24:00:00"
+      }
+    }
+  ],
+  "provenance": "deliverables/skin_shared_protocol/hpg_submit_skin_robustness.sh (physical set)",
+  "report_notes": "",
+  "slurm": {
+    "enabled": true,
+    "job_name": "niche_protocol_skin_ssc_visium_physical",
+    "account": "kejun.huang",
+    "qos": "kejun.huang-b",
+    "cpus_per_task": 16,
+    "mem": "64gb",
+    "time": "48:00:00",
+    "conda_env": "/blue/kejun.huang/vasco.hinostroza/nicherunner/conda/envs/ibd_cosmx_k4"
+  }
+}
