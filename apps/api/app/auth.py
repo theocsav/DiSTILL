@@ -156,10 +156,17 @@ def identifier_candidates(identifier: str) -> list[str]:
     if not value:
         return []
     candidates = {value}
-    if "@" in value:
-        candidates.add(value.split("@", 1)[0])
-    elif AUTH_IDENTIFIER_DOMAIN:
-        candidates.add(f"{value}@{AUTH_IDENTIFIER_DOMAIN.lower()}")
+    domain = AUTH_IDENTIFIER_DOMAIN.strip().lower()
+    # "alice" and "alice@<AUTH_IDENTIFIER_DOMAIN>" name the same account. Any other domain is a
+    # different identity: matching on the local part alone let "boss@gmail.com" inherit the
+    # admin rights of BASIC_AUTH_USER "boss" and sign in to "alice@ufl.edu" as "alice@evil.org".
+    if domain:
+        if "@" in value:
+            local, _, value_domain = value.partition("@")
+            if value_domain == domain:
+                candidates.add(local)
+        else:
+            candidates.add(f"{value}@{domain}")
     return list(candidates)
 
 

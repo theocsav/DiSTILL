@@ -5,6 +5,7 @@ import os
 import re
 import shlex
 import shutil
+import subprocess
 from pathlib import Path
 
 DEFAULT_FIXED_TEMPLATE = "pipeline_assets/scripts/IBD_3000epochs_500samples_NMF-k4.py"
@@ -27,7 +28,7 @@ DISCONTINUED_MLP_SCRIPTS = frozenset(
     }
 )
 DEFAULT_FOV_MLP_INPUT_BUILDER = "pipeline_assets/IBD_Build_FOV_MLP_Inputs.py"
-DEFAULT_REPORT_TITLE = "NicheRunner Run Report"
+DEFAULT_REPORT_TITLE = "DiSTILL Run Report"
 ALLOWED_STAGES = (
     "cell2loc_nmf", "cell2loc", "nmf", "post_nmf", "rcausal_mgm", "mlp", "visium_cell2loc", "niche_protocol", "report",
 )
@@ -42,6 +43,66 @@ NICHE_PROTOCOL_RUN_STAGES = ("select-rank", "compare")
 NICHE_PROTOCOL_NAME = re.compile(r"^[A-Za-z0-9_.-]+$")
 NICHE_PROTOCOL_PLACEHOLDER = "{protocol_output_dir}"
 ALLOWED_MODES = ("fixed_k", "elbow_k", "poisson_redundancy_k", "poisson_cumulative_improvement_k")
+# run_name becomes a directory name on the API host and on HPG and is written into shell scripts.
+RUN_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+RETIRED_PRESET_STATUSES = ("discontinued", "blocked")
+# SLURM accepts minutes, MM:SS, HH:MM:SS, D-HH, D-HH:MM and D-HH:MM:SS.
+SLURM_TIME_PATTERN = re.compile(r"^(\d+-)?\d+(:\d{1,2}){0,2}$")
+# Values written verbatim after "#SBATCH --x=" must not be able to start a new line or command.
+SLURM_SAFE_VALUE = re.compile(r"^[A-Za-z0-9_.,:@+=/%-]+$")
+SLURM_SAFE_KEYS = ("job_name", "mem", "account", "partition", "qos", "gres", "constraint", "mail_user", "mail_type")
+
+
+def validate_run_name(run_name) -> None:
+    if not isinstance(run_name, str) or not RUN_NAME_PATTERN.match(run_name):
+        raise ValueError(
+            "run_name must start with a letter or digit and use only letters, digits, '.', '_' or '-' "
+            f"(max 128 characters); got {run_name!r}."
+        )
+
+
+def normalize_slurm_time(value) -> str:
+    """Accept SLURM time strings plus the shorthand '12h', '30m' and '2d' the web UI used to send."""
+    text = str(value).strip().lower()
+    match = re.fullmatch(r"(\d+)\s*([dhm])", text)
+    if match:
+        amount, unit = int(match.group(1)), match.group(2)
+        if unit == "d":
+            return f"{amount}-00:00:00"
+        if unit == "h":
+            return f"{amount}:00:00"
+        return str(amount)
+    if not SLURM_TIME_PATTERN.match(text):
+        raise ValueError(f"slurm.time {value!r} is not a SLURM time (use HH:MM:SS or D-HH:MM:SS).")
+    return text
+
+
+def validate_slurm_block(slurm) -> list:
+    """Return errors for slurm fields that would produce an invalid or unsafe submit.sh."""
+    errors = []
+    if not isinstance(slurm, dict):
+        return ["slurm must be an object."]
+    if slurm.get("time") not in (None, ""):
+        try:
+            normalize_slurm_time(slurm["time"])
+        except ValueError as exc:
+            errors.append(str(exc))
+    for key in SLURM_SAFE_KEYS:
+        value = slurm.get(key)
+        if value not in (None, "") and not SLURM_SAFE_VALUE.match(str(value)):
+            errors.append(f"slurm.{key} contains characters that are not allowed: {value!r}")
+    for key in ("cpus_per_task", "gpus", "gpus_per_node"):
+        value = slurm.get(key)
+        if value not in (None, "") and not str(value).isdigit():
+            errors.append(f"slurm.{key} must be a whole number; got {value!r}")
+    conda_env = slurm.get("conda_env")
+    if conda_env not in (None, "") and not re.match(r"^[A-Za-z0-9_./~-]+$", str(conda_env)):
+        errors.append(f"slurm.conda_env must be an environment name or path without spaces; got {conda_env!r}")
+    modules = slurm.get("modules") or []
+    for module_name in [modules] if isinstance(modules, str) else modules:
+        if module_name and not re.match(r"^[A-Za-z0-9_./+-]+$", str(module_name)):
+            errors.append(f"slurm.modules entry is not a module name: {module_name!r}")
+    return errors
 
 
 def default_template_for_mode(mode: str) -> str:
@@ -63,8 +124,8 @@ def load_config(path):
 
 def replace_assignment(text, var_name, value_expr):
     pattern = r"^(?P<indent>\s*){}\s*=.*$".format(re.escape(var_name))
-    replacement = rf"\g<indent>{var_name} = {value_expr}"
-    return re.subn(pattern, replacement, text, flags=re.MULTILINE)
+    # A function replacement keeps backslashes in paths (e.g. "\\u" on Windows) literal.
+    return re.subn(pattern, lambda match: f"{match.group('indent')}{var_name} = {value_expr}", text, flags=re.MULTILINE)
 
 
 def apply_assignment(text, var_name, value_expr, warnings):
@@ -101,7 +162,9 @@ def render_python_literal(value):
 
 
 def write_text(path, content):
-    path.write_text(content, encoding="utf-8")
+    # LF only: generated shell scripts run on Linux even when the API host is Windows.
+    with open(path, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(content)
 
 
 def shell_quote(value):
@@ -138,6 +201,12 @@ def report_validation(errors, warnings):
 def validate_cli_config(config, root, check_paths=True):
     errors = []
     warnings = []
+
+    try:
+        validate_run_name(config.get("run_name"))
+    except ValueError as exc:
+        errors.append(str(exc))
+    errors.extend(validate_slurm_block(config.get("slurm") or {}))
 
     try:
         stages = normalize_stages(config)
@@ -255,10 +324,11 @@ def validate_cli_config(config, root, check_paths=True):
             "See docs/PIPELINE_STAGE_REVIEW.md section 3.0."
         )
 
-    if str(config.get("status", "")).strip().lower() == "discontinued":
+    preset_status = str(config.get("status", "")).strip().lower()
+    if preset_status in RETIRED_PRESET_STATUSES:
         reason = str(config.get("status_reason") or "").strip()
         warnings.append(
-            "DISCONTINUED preset." + (f" {reason}" if reason else "")
+            f"{preset_status.upper()} preset." + (f" {reason}" if reason else "")
         )
 
     # tune_once selects hyperparameters across every group, so evaluate_fixed reusing
@@ -372,7 +442,9 @@ def build_visium_cell2loc_script(config, script_copy: Path, output_dir: str) -> 
         '|| { echo "reference fit failed; see $LOGS/c2l_reference_$TAG.log" >&2; exit 1; }',
         "fi",
         'if [ "$PART" = sections ] || [ "$PART" = all ]; then',
-        '  mapfile -t ids < <(grep . "$SECTIONS")',
+        '  [ -s "$SECTIONS" ] || { echo "sections file $SECTIONS is missing or empty" >&2; exit 1; }',
+        '  mapfile -t ids < <(tr -d "\\r" < "$SECTIONS" | grep .)',
+        '  [ "${#ids[@]}" -gt 0 ] || { echo "no section ids in $SECTIONS" >&2; exit 1; }',
         '  if [ -n "${SLURM_ARRAY_TASK_ID:-}" ] && [ "$PART" = sections ]; then ids=("${ids[$SLURM_ARRAY_TASK_ID]}"); fi',
         '  for section in "${ids[@]}"; do',
         f'    {base} --section "$section" > "$LOGS/c2l_${{section}}_$TAG.log" 2>&1 '
@@ -723,8 +795,11 @@ def build_sbatch(run_dir, run_command, slurm, output_dir, run_name):
     job_name = slurm.get("job_name", run_name)
     output_path = slurm.get("output") or os.path.join(output_dir, f"{job_name}.out")
     error_path = slurm.get("error") or os.path.join(output_dir, f"{job_name}.err")
+    slurm_errors = validate_slurm_block(slurm)
+    if slurm_errors:
+        raise ValueError("Invalid slurm settings: " + "; ".join(slurm_errors))
     cpus = slurm.get("cpus_per_task", 32)
-    time_limit = slurm.get("time", "72:00:00")
+    time_limit = normalize_slurm_time(slurm.get("time") or "72:00:00")
     mem = slurm.get("mem", "500gb")
     account = slurm.get("account")
     partition = slurm.get("partition")
@@ -795,7 +870,7 @@ def build_sbatch(run_dir, run_command, slurm, output_dir, run_name):
             'export MKL_INTERFACE_LAYER="${MKL_INTERFACE_LAYER:-LP64}"',
         ]
         if use_module_conda:
-            lines.append(f"conda activate {conda_env}")
+            lines.append(f"conda activate {shell_quote(conda_env)}")
         else:
             lines += [
                 'if [ -z "${CONDA_BASE:-}" ]; then',
@@ -810,7 +885,7 @@ def build_sbatch(run_dir, run_command, slurm, output_dir, run_name):
                 "  exit 1",
                 "fi",
                 'source "$CONDA_BASE/etc/profile.d/conda.sh"',
-                f"conda activate {conda_env}",
+                f"conda activate {shell_quote(conda_env)}",
             ]
         lines.append("set -u")
     lines += [
@@ -820,8 +895,8 @@ def build_sbatch(run_dir, run_command, slurm, output_dir, run_name):
         "python --version || true",
     ]
     lines += [
-        f"cd {norm_path(str(run_dir))}",
-        f"mkdir -p {norm_path(output_dir)}",
+        f"cd {shell_quote(run_dir)}",
+        f"mkdir -p {shell_quote(output_dir)}",
         run_command,
         "",
     ]
@@ -855,6 +930,7 @@ def main():
     run_name = config.get("run_name")
     if not run_name:
         raise ValueError("Config must include 'run_name'.")
+    validate_run_name(run_name)
 
     if args.validate or args.dry_run:
         errors, warnings = validate_cli_config(config, root, check_paths=not args.skip_path_checks)
@@ -893,6 +969,14 @@ def main():
     run_dir_path.mkdir(parents=True, exist_ok=True)
 
     output_dir = config.get("output_dir") or str(run_dir_path / "outputs")
+    output_dir_path = Path(output_dir)
+    if not output_dir_path.is_absolute() or output_dir_path.resolve().is_relative_to(run_dir_path.resolve()):
+        # SLURM does not create the directory for --output/--error, so a job whose log directory is
+        # missing fails before run.sh starts. Directories outside the run dir may be remote (HPG)
+        # paths; the poller creates those before sbatch.
+        (output_dir_path if output_dir_path.is_absolute() else run_dir_path / output_dir_path).mkdir(
+            parents=True, exist_ok=True
+        )
     ref_model_dir = config.get("ref_model_dir") or str(Path(output_dir) / "reference")
     ref_model_name = config.get("ref_model_name") or f"cell2location_reference_model_{run_name}"
     inf_aver_name = config.get("inf_aver_name") or f"inf_aver_{run_name}.csv"
@@ -1340,12 +1424,16 @@ def main():
         print(f"SLURM script: {submit_path}")
 
     if args.run:
-        os.system(f"bash {run_script_path}")
+        result = subprocess.run(["bash", str(run_script_path)], check=False)
+        if result.returncode:
+            raise SystemExit(result.returncode)
 
     if args.submit:
         if not emit_sbatch:
             raise ValueError("submit requested but SLURM script was not created. Use --emit-sbatch or enable slurm in config.")
-        os.system(f"sbatch {submit_path}")
+        result = subprocess.run(["sbatch", str(submit_path)], check=False)
+        if result.returncode:
+            raise SystemExit(result.returncode)
 
 
 if __name__ == "__main__":

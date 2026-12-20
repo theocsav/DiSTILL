@@ -13,7 +13,7 @@ from typing import Optional
 
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 
 from .auth import (
     authenticate,
@@ -43,9 +43,12 @@ from .db import (
     list_share_tokens,
     record_share_token,
     release_claim,
+    remove_from_queue,
     revoke_share_token,
     revoke_share_tokens_for_run,
+    run_name_exists,
     update_run,
+    update_run_unless_terminal,
 )
 from .preflight_cache import build_cache_key, get_cached_join_result, set_cached_join_result
 from .registry import (
@@ -146,6 +149,18 @@ TERMINAL_RUN_STATUSES = {"succeeded", "failed", "canceled", "error"}
 POLLER_REPORTABLE_STATUSES = VALID_RUN_STATUSES - {"created"}
 
 
+def merge_run_config(base: dict, overrides: dict) -> dict:
+    """Overlay request fields on a preset. Nested ``slurm`` and ``preflight_slurm`` blocks merge key by
+    key, so sending only ``slurm.time`` keeps the preset's account, qos, gres and conda_env."""
+    merged = dict(base)
+    for key, value in overrides.items():
+        if key in ("slurm", "preflight_slurm") and isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = {**merged[key], **value}
+        else:
+            merged[key] = value
+    return merged
+
+
 def _require_poller_reportable(run_id: int) -> dict:
     run = fetch_run(run_id)
     if not run:
@@ -203,7 +218,13 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="NicheRunner API", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="DiSTILL API", version="0.1.0", lifespan=lifespan)
+
+
+@app.exception_handler(ValueError)
+async def value_error_handler(_request: Request, exc: ValueError) -> JSONResponse:
+    # Path-safety and config checks raise ValueError; they are client errors, not server faults.
+    return JSONResponse(status_code=400, content={"detail": str(exc)})
 
 app.add_middleware(
     CORSMiddleware,
@@ -661,6 +682,7 @@ def queue_claim(request: Request) -> dict:
         "job": {
             "run_id": run_id,
             "run_name": run["run_name"],
+            "submit": bool(claimed.get("submit", 1)),
             "claim_id": claim_id,
             "lease_expires_at": claimed["lease_expires_at"],
             "bundle_url": bundle_url,
@@ -730,6 +752,10 @@ def queue_report_status(
     if status not in VALID_RUN_STATUSES:
         raise HTTPException(status_code=400, detail=f"Invalid status: {status}")
     update_fields: dict = {"status": status}
+    run = fetch_run(run_id) or {}
+    if run.get("status") in TERMINAL_RUN_STATUSES and run.get("status") != status:
+        # A canceled or finished run keeps its final state; late poller reports are acknowledged only.
+        return {"ok": True, "ignored": True, "status": run.get("status")}
     if slurm_state:
         update_fields["slurm_state"] = slurm_state
     if slurm_reason:
@@ -740,7 +766,10 @@ def queue_report_status(
         update_fields["started_at"] = started_at
     if finished_at:
         update_fields["finished_at"] = finished_at
-    update_run(run_id, **update_fields)
+    if status in TERMINAL_RUN_STATUSES:
+        update_run(run_id, **update_fields)
+    elif not update_run_unless_terminal(run_id, **update_fields):
+        return {"ok": True, "ignored": True}
     if message:
         append_run_message(run_id, message)
     return {"ok": True}
@@ -847,7 +876,7 @@ def preflight(payload: PreflightRequest) -> dict:
     if payload.preset_path:
         config = load_preset(payload.preset_path)
     if payload.config:
-        config.update(payload.config.model_dump(exclude_none=True))
+        config = merge_run_config(config, payload.config.model_dump(exclude_none=True))
 
     try:
         config = apply_dataset_registry(config)
@@ -977,7 +1006,7 @@ def dry_run(payload: DryRunRequest) -> dict:
     if payload.preset_path:
         config = load_preset(payload.preset_path)
     if payload.config:
-        config.update(payload.config.model_dump(exclude_none=True))
+        config = merge_run_config(config, payload.config.model_dump(exclude_none=True))
 
     try:
         config = apply_dataset_registry(config)
@@ -1035,6 +1064,13 @@ def dry_run(payload: DryRunRequest) -> dict:
 
 
 def _create_run_from_config(run_name: str, config: dict, submit: bool, queue: bool) -> dict:
+    if run_name_exists(run_name):
+        # Runs with the same name would share runs/<run_name>/config.json, so a queued run could
+        # execute another run's configuration.
+        raise HTTPException(
+            status_code=409,
+            detail=f"A run named '{run_name}' already exists. Choose a new run name.",
+        )
     run_id = create_run(run_name, status="queued" if (queue or (submit and QUEUE_ENABLED)) else "created")
     try:
         run_dir, output_dir, resolved_config = resolve_run_paths(run_name, config)
@@ -1083,6 +1119,11 @@ def _create_run_from_config(run_name: str, config: dict, submit: bool, queue: bo
         message = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
         update_run(run_id, status="error", message=message)
         raise
+    except (ValueError, FileNotFoundError) as exc:
+        # Bad config (invalid slurm fields, run_dir outside RUNS_DIR, missing template): the
+        # caller can fix it, so say what is wrong.
+        update_run(run_id, status="error", message=f"{type(exc).__name__}: {exc}")
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         update_run(run_id, status="error", message=f"{type(exc).__name__}: {exc}")
         raise HTTPException(status_code=500, detail="Run creation failed") from exc
@@ -1102,7 +1143,7 @@ def create_run_endpoint(payload: RunCreate) -> dict:
     if payload.preset_path:
         config = load_preset(payload.preset_path)
     if payload.config:
-        config.update(payload.config.model_dump(exclude_none=True))
+        config = merge_run_config(config, payload.config.model_dump(exclude_none=True))
 
     try:
         config = apply_dataset_registry(config)
@@ -1150,8 +1191,10 @@ def rerun_run(run_id: int, payload: RunRerun) -> dict:
             pass
     config["run_name"] = payload.run_name
     report_title = config.get("report_title")
-    if isinstance(report_title, str) and report_title.startswith("NicheRunner "):
-        config["report_title"] = f"NicheRunner {payload.run_name}"
+    for prefix in ("DiSTILL ", "NicheRunner "):
+        if isinstance(report_title, str) and report_title.startswith(prefix):
+            config["report_title"] = f"DiSTILL {payload.run_name}"
+            break
     try:
         config = apply_dataset_registry(config)
     except ValueError as exc:
@@ -1174,7 +1217,14 @@ def _resolve_output_root(run: dict) -> Path:
     if not output_dir:
         raise HTTPException(status_code=400, detail="Run has no output_dir")
     output_path = Path(output_dir)
-    enforce_allowed_path(output_path, ARTIFACT_ROOTS)
+    try:
+        enforce_allowed_path(output_path, ARTIFACT_ROOTS)
+    except ValueError as exc:
+        # Poller runs keep outputs on HPG until the poller syncs them back.
+        raise HTTPException(
+            status_code=404,
+            detail="Run outputs are not available on the API host yet.",
+        ) from exc
     return output_path
 
 
@@ -1222,7 +1272,12 @@ def get_artifacts(run_id: int, path: Optional[str] = Query(default="")) -> dict:
     if not run:
         raise HTTPException(status_code=404, detail="Run not found")
     base = _artifact_root_for_run(run)
-    return {"items": list_artifacts(base, path)}
+    if not base.exists():
+        return {"items": []}
+    try:
+        return {"items": list_artifacts(base, path)}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid artifact path") from exc
 
 
 @app.get("/runs/{run_id}/artifact", dependencies=[Depends(require_session)])
@@ -1261,11 +1316,22 @@ def cancel_run(run_id: int) -> dict:
     run = fetch_run(run_id)
     if not run:
         raise HTTPException(status_code=404, detail="Run not found")
+    if run.get("status") in TERMINAL_RUN_STATUSES:
+        raise HTTPException(status_code=409, detail=f"Run already finished (status={run.get('status')}).")
     job_id = run.get("job_id")
-    if job_id and cancel_job(job_id):
+    if job_id:
+        if not cancel_job(job_id):
+            # In poller mode the job lives on HPG, where the API cannot run scancel.
+            raise HTTPException(
+                status_code=409,
+                detail=f"Could not cancel SLURM job {job_id} from the API host. Run 'scancel {job_id}' on the cluster.",
+            )
         update_run(run_id, status="canceled", message="Canceled via scancel")
         return {"status": "canceled"}
-    update_run(run_id, status="canceled", message="Canceled without job_id")
+    # Not submitted yet: take it off the queue so no poller or worker can claim it.
+    remove_from_queue(run_id)
+    if not update_run_unless_terminal(run_id, status="canceled", message="Canceled before submission"):
+        raise HTTPException(status_code=409, detail="Run finished before it could be canceled.")
     return {"status": "canceled"}
 
 

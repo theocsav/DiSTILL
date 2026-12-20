@@ -2,6 +2,9 @@ from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
+# Keep in sync with runner.RUN_NAME_PATTERN and run_pipeline.RUN_NAME_PATTERN.
+RUN_NAME_REGEX = r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+
 
 class SlurmConfig(BaseModel):
     model_config = ConfigDict(extra="allow")
@@ -85,7 +88,7 @@ class RunSpec(BaseModel):
 
 
 class RunCreate(BaseModel):
-    run_name: str = Field(..., min_length=1)
+    run_name: str = Field(..., min_length=1, pattern=RUN_NAME_REGEX)
     preset_path: Optional[str] = None
     config: Optional[RunSpec] = None
     submit: bool = False
@@ -93,7 +96,7 @@ class RunCreate(BaseModel):
 
 
 class RunRerun(BaseModel):
-    run_name: str = Field(..., min_length=1)
+    run_name: str = Field(..., min_length=1, pattern=RUN_NAME_REGEX)
     submit: bool = False
     queue: bool = False
 
@@ -246,7 +249,7 @@ class PreflightResponse(BaseModel):
 
 
 class DryRunRequest(BaseModel):
-    run_name: str = Field(..., min_length=1)
+    run_name: str = Field(..., min_length=1, pattern=RUN_NAME_REGEX)
     preset_path: Optional[str] = None
     config: Optional[RunSpec] = None
     check_paths: bool = True

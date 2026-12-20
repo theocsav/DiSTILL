@@ -26,6 +26,11 @@ tmpdir="$(mktemp -d)"
 cleanup() { rm -rf "$tmpdir"; }
 trap cleanup EXIT
 
+# Pass the token to curl through a header file (mode 600 inside a private mktemp dir) rather than
+# on the command line, where other users on a shared login node can read it with ps.
+auth_header="$tmpdir/auth_header"
+( umask 077; printf 'X-Queue-Token: %s\n' "$QUEUE_POLLER_TOKEN" > "$auth_header" )
+
 curl_retry() {
   curl --retry "$POLLER_API_RETRIES" \
     --retry-delay "$POLLER_RETRY_DELAY_SECONDS" \
@@ -35,9 +40,12 @@ curl_retry() {
     "$@"
 }
 
+# Claim one queued run, materialize it and submit it. Runs in a subshell with `set -e` so a failure
+# stops the claim step without skipping the status sync below.
+claim_and_submit() {
 claim_json="$tmpdir/claim.json"
 curl_retry -fsS -X POST \
-  -H "X-Queue-Token: $QUEUE_POLLER_TOKEN" \
+  -H "@$auth_header" \
   "$API_BASE/queue/claim" > "$claim_json"
 
 job_json="$(python3 - <<'PY' "$claim_json"
@@ -52,7 +60,7 @@ PY
 
 if [[ "$job_json" == "null" ]]; then
   # No queued job right now.
-  exit 0
+  return 0
 fi
 
 run_id="$(python3 - <<'PY' "$job_json"
@@ -76,28 +84,34 @@ print(json.loads(sys.argv[1])["bundle_url"])
 PY
 )"
 
-bundle_url="${bundle_url/http:\/\//https:\/\/}"
+# The API builds bundle_url from the origin it sees, which is http:// behind a TLS-terminating proxy.
+# Use the configured API_BASE origin with the bundle path instead.
+bundle_url="${API_BASE%/}/${bundle_url#*://*/}"
 
 target_dir="$POLLER_RUNS_DIR/$run_name"
 mkdir -p "$target_dir"
 
 bundle_path="$tmpdir/run_bundle.tar.gz"
 curl_retry -fsS \
-  -H "X-Queue-Token: $QUEUE_POLLER_TOKEN" \
+  -H "@$auth_header" \
   "$bundle_url" -o "$bundle_path"
 tar -xzf "$bundle_path" -C "$target_dir"
 chmod +x "$target_dir/run.sh" "$target_dir/submit.sh" || true
+
+# SLURM does not create the directories for --output/--error; a missing one fails the job at start.
+grep -E '^#SBATCH --(output|error)=' "$target_dir/submit.sh" | sed -E 's/^#SBATCH --(output|error)=//' \
+  | while IFS= read -r log_path; do mkdir -p "$(dirname "$log_path")"; done
 
 submit_out="$tmpdir/sbatch.out"
 if ! sbatch "$target_dir/submit.sh" > "$submit_out" 2>&1; then
   err_msg="$(tr '\n' ' ' < "$submit_out" | sed 's/"/\\"/g')"
   curl_retry -fsS -X POST \
-    -H "X-Queue-Token: $QUEUE_POLLER_TOKEN" \
+    -H "@$auth_header" \
     -F "run_id=$run_id" \
     -F "status=error" \
     -F "message=Poller submission failed: $err_msg" \
     "$API_BASE/queue/report-status" >/dev/null
-  exit 1
+  return 1
 fi
 
 job_id="$(python3 - <<'PY' "$submit_out"
@@ -111,26 +125,32 @@ PY
 if [[ -z "$job_id" ]]; then
   out_msg="$(tr '\n' ' ' < "$submit_out" | sed 's/"/\\"/g')"
   curl_retry -fsS -X POST \
-    -H "X-Queue-Token: $QUEUE_POLLER_TOKEN" \
+    -H "@$auth_header" \
     -F "run_id=$run_id" \
     -F "status=error" \
     -F "message=Poller could not parse sbatch job id: $out_msg" \
     "$API_BASE/queue/report-status" >/dev/null
-  exit 1
+  return 1
 fi
 
 curl_retry -fsS -X POST \
-  -H "X-Queue-Token: $QUEUE_POLLER_TOKEN" \
+  -H "@$auth_header" \
   -F "run_id=$run_id" \
   -F "claim_id=$claim_id" \
   -F "slurm_job_id=$job_id" \
   -F "message=Submitted by HPG poller" \
   "$API_BASE/queue/report-submission" >/dev/null
+}
 
-# Lightweight status sync for active jobs.
+set +e
+( set -e; claim_and_submit )
+claim_rc=$?
+set -e
+
+# Lightweight status sync for active jobs. Runs on every invocation, including when nothing was claimed.
 active_json="$tmpdir/active.json"
-curl_retry -fsS -H "X-Queue-Token: $QUEUE_POLLER_TOKEN" "$API_BASE/queue/active" > "$active_json"
-python3 - <<'PY' "$active_json" "$API_BASE" "$QUEUE_POLLER_TOKEN" "$POLLER_RUNS_DIR" "$LOG_TAIL_LINES" "$POLLER_API_RETRIES" "$POLLER_RETRY_DELAY_SECONDS" "$POLLER_SYNC_ENABLED" "$POLLER_SYNC_MAX_FILE_MB" "$POLLER_SYNC_MAX_FILES"
+curl_retry -fsS -H "@$auth_header" "$API_BASE/queue/active" > "$active_json"
+POLLER_AUTH_HEADER_FILE="$auth_header" python3 - <<'PY' "$active_json" "$API_BASE" "" "$POLLER_RUNS_DIR" "$LOG_TAIL_LINES" "$POLLER_API_RETRIES" "$POLLER_RETRY_DELAY_SECONDS" "$POLLER_SYNC_ENABLED" "$POLLER_SYNC_MAX_FILE_MB" "$POLLER_SYNC_MAX_FILES"
 from collections import deque
 from pathlib import Path
 import json
@@ -138,12 +158,15 @@ import subprocess
 import sys
 import time
 import urllib.parse
+import os
 import urllib.request
 from typing import Optional
 
 active = json.load(open(sys.argv[1], encoding="utf-8")).get("items", [])
 api_base = sys.argv[2].rstrip("/")
-token = sys.argv[3]
+# The token comes from the header file, not argv, so it never appears in ps output.
+auth_header_file = os.environ["POLLER_AUTH_HEADER_FILE"]
+token = open(auth_header_file, encoding="utf-8").read().split(":", 1)[1].strip()
 runs_dir = Path(sys.argv[4])
 log_tail_lines = max(1, int(sys.argv[5]))
 api_retries = max(1, int(sys.argv[6]))
@@ -154,16 +177,18 @@ sync_max_files = max(1, int(sys.argv[10]))
 
 
 def map_state(state: str) -> str:
-    s = (state or "").upper()
-    if s in {"PENDING", "CONFIGURING"}:
+    # Keep in sync with apps/api/app/worker.py:map_slurm_state. sacct reports e.g. "CANCELLED by 123".
+    parts = (state or "").strip().upper().split()
+    s = parts[0].rstrip("+") if parts else ""
+    if s in {"PENDING", "CONFIGURING", "REQUEUED", "RESIZING", "SUSPENDED"}:
         return "queued"
-    if s in {"RUNNING", "COMPLETING"}:
+    if s in {"RUNNING", "COMPLETING", "STAGE_OUT"}:
         return "running"
-    if s in {"COMPLETED"}:
+    if s == "COMPLETED":
         return "succeeded"
-    if s in {"CANCELLED", "CANCELLED+"}:
+    if s in {"CANCELLED", "REVOKED"}:
         return "canceled"
-    if s in {"FAILED", "TIMEOUT", "NODE_FAIL", "OUT_OF_MEMORY"}:
+    if s in {"FAILED", "TIMEOUT", "NODE_FAIL", "OUT_OF_MEMORY", "PREEMPTED", "BOOT_FAIL", "DEADLINE"}:
         return "failed"
     return "unknown"
 
@@ -332,7 +357,7 @@ def upload_synced_artifacts(run_id: str, run_name: str, output_dir: str, status:
         "-X",
         "POST",
         "-H",
-        f"X-Queue-Token: {token}",
+        f"@{auth_header_file}",
         "-F",
         f"run_id={run_id}",
         "-F",
@@ -399,3 +424,5 @@ for item in active:
                 }
             )
 PY
+
+exit "$claim_rc"
