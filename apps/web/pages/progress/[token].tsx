@@ -1,104 +1,106 @@
 import { useRouter } from "next/router";
-import { useEffect, useState } from "react";
-import Link from "next/link";
+import { useCallback, useEffect, useState } from "react";
 
-import { PublicRunProgress, fetchPublicRunProgress } from "../../lib/api";
+import Layout from "../../components/Layout";
+import { KeyValue, Notice, StatusBadge, type NoticeState } from "../../components/ui";
+import { errorMessage, fetchPublicRunProgress, type PublicRunProgress } from "../../lib/api";
+import { formatDate, formatRelative, isActiveStatus, stageLabel } from "../../lib/format";
 
 export default function PublicProgressPage() {
   const router = useRouter();
-  const { token } = router.query;
+  const token = typeof router.query.token === "string" ? router.query.token : null;
   const [progress, setProgress] = useState<PublicRunProgress | null>(null);
-  const [status, setStatus] = useState("");
+  const [notice, setNotice] = useState<NoticeState>(null);
   const [loading, setLoading] = useState(false);
 
-  useEffect(() => {
-    if (!token || typeof token !== "string") {
+  const load = useCallback(async () => {
+    if (!token) {
       return;
     }
     setLoading(true);
-    fetchPublicRunProgress(token)
-      .then((data) => {
-        setProgress(data);
-        setStatus("");
-      })
-      .catch((error) => {
-        setStatus(error instanceof Error ? error.message : String(error));
-        setProgress(null);
-      })
-      .finally(() => setLoading(false));
+    try {
+      setProgress(await fetchPublicRunProgress(token));
+      setNotice(null);
+    } catch (error) {
+      setNotice({ tone: "bad", text: errorMessage(error) });
+      setProgress(null);
+    } finally {
+      setLoading(false);
+    }
   }, [token]);
 
-  return (
-    <main className="page">
-      <section className="panel">
-        <h1>Run Progress</h1>
-        <p className="muted">Share this page to track status without signing in.</p>
-        <div className="inline-actions">
-          <button
-            type="button"
-            onClick={() => {
-              if (typeof token !== "string") {
-                return;
-              }
-              setLoading(true);
-              fetchPublicRunProgress(token)
-                .then((data) => {
-                  setProgress(data);
-                  setStatus("");
-                })
-                .catch((error) => {
-                  setStatus(error instanceof Error ? error.message : String(error));
-                  setProgress(null);
-                })
-                .finally(() => setLoading(false));
-            }}
-            disabled={loading || typeof token !== "string"}
-          >
-            {loading ? "Refreshing..." : "Refresh"}
-          </button>
-          <Link className="link" href="/">
-            Back to home
-          </Link>
-        </div>
-      </section>
+  useEffect(() => {
+    load();
+  }, [load]);
 
-      {status ? (
-        <section className="status">
-          <p>{status}</p>
-        </section>
-      ) : null}
+  const active = isActiveStatus(progress?.status);
+  useEffect(() => {
+    if (!active) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        load();
+      }
+    }, 30000);
+    return () => window.clearInterval(timer);
+  }, [active, load]);
+
+  return (
+    <Layout title="Run progress" bare>
+      <div className="page-header">
+        <div>
+          <div className="title-row">
+            <h1>{progress ? progress.run_name : "Run progress"}</h1>
+            {progress ? <StatusBadge status={progress.status} /> : null}
+          </div>
+          <p className="muted small">
+            Read-only view. {active ? "Refreshes every 30 seconds while the run is active." : null}
+          </p>
+        </div>
+        <button type="button" className="quiet" onClick={load} disabled={loading || !token}>
+          {loading ? "Refreshing…" : "Refresh"}
+        </button>
+      </div>
+
+      <Notice notice={notice} />
 
       {progress ? (
-        <section className="panel">
-          <h2>{progress.run_name}</h2>
-          <div className="run-grid">
-            <div className="card stack tight">
-              <strong>Status</strong>
-              <div>{progress.status}</div>
+        <>
+          <div className="stat-grid">
+            <div className="stat">
+              <span className="stat-label">Status</span>
+              <StatusBadge status={progress.status} />
             </div>
-            <div className="card stack tight">
-              <strong>Stage</strong>
-              <div>{progress.stage || "-"}</div>
+            <div className="stat">
+              <span className="stat-label">Stage</span>
+              <strong>{progress.stage ? stageLabel(progress.stage) : "-"}</strong>
             </div>
-            <div className="card stack tight">
-              <strong>SLURM</strong>
-              <div>{progress.slurm_state || "-"}</div>
+            <div className="stat">
+              <span className="stat-label">SLURM</span>
+              <strong>{progress.slurm_state || "-"}</strong>
             </div>
-            <div className="card stack tight">
-              <strong>Job ID</strong>
-              <div>{progress.job_id || "-"}</div>
+            <div className="stat">
+              <span className="stat-label">Last update</span>
+              <strong>{formatRelative(progress.updated_at)}</strong>
             </div>
           </div>
-          <div className="card stack inset">
-            <strong>Timeline</strong>
-            <div>Submitted: {progress.submitted_at || "-"}</div>
-            <div>Started: {progress.started_at || "-"}</div>
-            <div>Finished: {progress.finished_at || "-"}</div>
-            <div>Updated: {progress.updated_at || "-"}</div>
-            <div>Message: {progress.message || "-"}</div>
-          </div>
-        </section>
+          <section className="panel">
+            <h2 className="section-title">Timeline</h2>
+            <KeyValue
+              items={[
+                ["Job ID", progress.job_id ? <code>{progress.job_id}</code> : null],
+                ["Created", formatDate(progress.created_at)],
+                ["Submitted", progress.submitted_at ? formatDate(progress.submitted_at) : null],
+                ["Started", progress.started_at ? formatDate(progress.started_at) : null],
+                ["Finished", progress.finished_at ? formatDate(progress.finished_at) : null],
+                ["Elapsed", progress.slurm_elapsed],
+                ["Message", progress.message],
+              ]}
+            />
+          </section>
+        </>
       ) : null}
-    </main>
+    </Layout>
   );
 }

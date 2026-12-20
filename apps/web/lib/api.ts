@@ -268,11 +268,69 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   });
 
   if (!response.ok) {
-    const text = await response.text();
-    throw new Error(text || `Request failed: ${response.status}`);
+    throw new ApiError(response.status, await readErrorMessage(response));
   }
 
-  return response.json() as Promise<T>;
+  if (response.status === 204) {
+    return undefined as T;
+  }
+  const text = await response.text();
+  return (text ? JSON.parse(text) : undefined) as T;
+}
+
+export class ApiError extends Error {
+  status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
+/** Turn a FastAPI error body ({"detail": ...}) into a readable sentence. */
+async function readErrorMessage(response: Response): Promise<string> {
+  const fallback = `Request failed (${response.status} ${response.statusText || "error"})`;
+  let text = "";
+  try {
+    text = await response.text();
+  } catch {
+    return fallback;
+  }
+  if (!text) {
+    return fallback;
+  }
+  try {
+    const body = JSON.parse(text) as { detail?: unknown };
+    const detail = body?.detail;
+    if (typeof detail === "string") {
+      return detail;
+    }
+    if (Array.isArray(detail)) {
+      return detail
+        .map((item) => {
+          if (item && typeof item === "object" && "msg" in item) {
+            const loc = Array.isArray((item as { loc?: unknown[] }).loc)
+              ? (item as { loc: unknown[] }).loc.filter((part) => part !== "body").join(".")
+              : "";
+            return loc ? `${loc}: ${(item as { msg: string }).msg}` : (item as { msg: string }).msg;
+          }
+          return String(item);
+        })
+        .join("; ");
+    }
+    if (detail && typeof detail === "object") {
+      return JSON.stringify(detail);
+    }
+  } catch {
+    // Not JSON; fall through to the raw text.
+  }
+  return text.length > 500 ? `${text.slice(0, 500)}...` : text;
+}
+
+/** Message for any thrown value, for status banners. */
+export function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 export async function fetchRuns() {
@@ -480,8 +538,7 @@ export async function uploadChunk(uploadId: string, offset: number, chunk: Blob)
     }
   );
   if (!response.ok) {
-    const text = await response.text();
-    throw new Error(text || `Chunk upload failed: ${response.status}`);
+    throw new ApiError(response.status, await readErrorMessage(response));
   }
   return (await response.json()) as UploadSession;
 }
