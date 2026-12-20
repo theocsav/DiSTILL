@@ -1,5 +1,9 @@
 # DiSTILL
 
+[![API tests](https://github.com/theocsav/DiSTILL/actions/workflows/api-tests.yml/badge.svg)](https://github.com/theocsav/DiSTILL/actions/workflows/api-tests.yml)
+[![Pipeline tests](https://github.com/theocsav/DiSTILL/actions/workflows/pipeline-tests.yml/badge.svg)](https://github.com/theocsav/DiSTILL/actions/workflows/pipeline-tests.yml)
+[![Web checks](https://github.com/theocsav/DiSTILL/actions/workflows/web-checks.yml/badge.svg)](https://github.com/theocsav/DiSTILL/actions/workflows/web-checks.yml)
+
 DiSTILL (Disease Diagnosis from Spatial Transcriptomics via Interpretable Latent Learning) is a hybrid cloud-HPC workflow system for reproducible spatial transcriptomics analysis. The repository contains the web application, API control plane, pipeline runner, presets, dataset-registry structure, and deployment documentation used to turn preset-backed workflow definitions into reproducible, `SLURM`-ready runs.
 
 DiSTILL is designed as an application-layer wrapper around existing spatial transcriptomics analysis code. Its main contribution is operational: preflight validation, per-run materialization, queue-aware scheduler orchestration, artifact handling across split deployment planes, and support for schema-constrained dataset intake.
@@ -16,7 +20,7 @@ DiSTILL is designed as an application-layer wrapper around existing spatial tran
 ## Repository layout
 
 - `apps/api` FastAPI backend (auth, preflight, runs, registry endpoints).
-- `apps/web` Next.js UI (wizard for presets, datasets, runs).
+- `apps/web` Next.js UI (run composer, run history and detail, dataset intake, citation page).
 - `presets/` analysis presets used by the API/UI.
 - `registries/` dataset registry (for example, `registries/datasets.json`).
 - `pipeline_assets/` notebooks, scripts, and templates used by the pipeline.
@@ -174,13 +178,26 @@ pytest apps/api/tests
 
 ## Citation
 
-If you use DiSTILL, please cite:
+If you use DiSTILL, please cite the system paper:
+
+M. J. T. Tan, V. G. Hinostroza Fuentes, N. Yerra, M. Kapetanaki, P. Rashidi, K. Huang, and P. V. Benos, "DiSTILL: A Hybrid Cloud-HPC Workflow System for Reproducible Spatial Transcriptomics Analysis," in *Proc. IEEE Conference on Computational Intelligence in Bioinformatics and Computational Biology (CIBCB)*, 2026.
+
+M. J. T. Tan and V. G. Hinostroza Fuentes contributed equally. Page numbers and DOI will be added once the paper is listed in IEEE Xplore. GitHub also offers this citation through "Cite this repository" (from `CITATION.cff`).
+
+```bibtex
+@inproceedings{tan2026distill,
+  title     = {{DiSTILL}: A Hybrid Cloud-HPC Workflow System for Reproducible Spatial Transcriptomics Analysis},
+  author    = {Tan, Myles Joshua Toledo and Hinostroza Fuentes, Vasco Gerardo and Yerra, Nikhil and Kapetanaki, Maria and Rashidi, Parisa and Huang, Kejun and Benos, Panayiotis V.},
+  booktitle = {2026 IEEE Conference on Computational Intelligence in Bioinformatics and Computational Biology (CIBCB)},
+  year      = {2026}
+}
+```
+
+The IBD workflow that DiSTILL runs follows the analysis of Tan et al.; if you use that analysis, please cite it as well:
 
 Engineering Spatial and Molecular Features from Cellular Niches to Inform Predictions of Inflammatory Bowel Disease.  
 Myles Joshua Toledo Tan, Maria Kapetanaki, Panayiotis V. Benos.  
 arXiv:2509.09923 (2025). https://doi.org/10.48550/arXiv.2509.09923
-
-BibTeX:
 
 ```bibtex
 @article{tan2025engineering,

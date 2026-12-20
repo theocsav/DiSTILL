@@ -1,11 +1,13 @@
 # Dependencies for the pipeline-level tests in tests/.
 #
-# Deliberately a small subset of what the full pipeline needs: the evaluation
-# tests exercise IBD_MLP_LeakageSafe.py in fov mode with SHAP skipped, which
-# needs neither cell2location/scvi nor shap/matplotlib.
+# Deliberately a small subset of what the full pipeline needs: no
+# cell2location/scvi or shap. scikit-learn is pinned to the version the
+# niche protocol and the Poisson/KL contract tests are written against;
+# matplotlib is needed by the NOVAE interpretation test, which draws maps.
 numpy
 pandas
-scikit-learn
+scikit-learn==1.7.2
 pyarrow
 anndata
+matplotlib
 pytest

@@ -25,6 +25,17 @@ from .storage import enforce_allowed_path
 PIPELINE_RUNNER = REPO_ROOT / "run_pipeline.py"
 LEGACY_RUN_BOUND_PATH_KEYS = ("run_dir", "output_dir", "ref_model_dir", "rcausal_output_dir")
 LEGACY_RUN_BOUND_SLURM_KEYS = ("output", "error")
+# run_name becomes a directory on the API host and on HPG; keep in sync with run_pipeline.RUN_NAME_PATTERN.
+RUN_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+
+def validate_run_name(run_name: Any) -> str:
+    if not isinstance(run_name, str) or not RUN_NAME_PATTERN.match(run_name):
+        raise ValueError(
+            "run_name must start with a letter or digit and use only letters, digits, '.', '_' or '-' "
+            "(max 128 characters)."
+        )
+    return run_name
 
 
 def run_subprocess(cmd: list[str], timeout: int, label: str) -> subprocess.CompletedProcess[str]:
@@ -101,6 +112,7 @@ def normalize_legacy_run_bound_paths(run_name: str, config: Dict[str, Any]) -> D
 
 
 def resolve_run_paths(run_name: str, config: Dict[str, Any]) -> tuple[Path, Path, Dict[str, Any]]:
+    validate_run_name(run_name)
     config = normalize_legacy_run_bound_paths(run_name, config)
     requested_run_dir = config.get("run_dir")
     run_dir = Path(requested_run_dir) if requested_run_dir else RUNS_DIR / run_name
@@ -109,9 +121,13 @@ def resolve_run_paths(run_name: str, config: Dict[str, Any]) -> tuple[Path, Path
             run_dir = RUNS_DIR / Path(*run_dir.parts[1:])
         else:
             run_dir = REPO_ROOT / run_dir
-    if RUNS_DIR.resolve() not in run_dir.resolve().parents and run_dir.resolve() != RUNS_DIR.resolve():
-        raise ValueError("run_dir must be inside RUNS_DIR")
+    # Strictly below RUNS_DIR: run_dir == RUNS_DIR would bundle (and later clean up) every run.
+    if RUNS_DIR.resolve() not in run_dir.resolve().parents:
+        raise ValueError("run_dir must be a directory inside RUNS_DIR")
 
+    # Pin run_dir in the config: without it run_pipeline.py falls back to <repo>/runs/<run_name>,
+    # which differs from RUNS_DIR whenever RUNS_DIR is configured elsewhere.
+    config["run_dir"] = str(run_dir)
     output_dir = config.get("output_dir")
     if not output_dir:
         output_dir = str(run_dir / "outputs")
@@ -217,7 +233,8 @@ def _rewrite_staged_paths(run_dir: Path, local_prefix: str, remote_prefix: str) 
         text = path.read_text(encoding="utf-8")
         updated = text.replace(local_prefix, remote_prefix)
         if updated != text:
-            path.write_text(updated, encoding="utf-8")
+            with open(path, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(updated)
 
 
 def _upload_run_dir_ssh(local_run_dir: Path, remote_run_dir: str) -> None:
@@ -273,11 +290,15 @@ def prepare_run_bundle(run_name: str, config: Dict[str, Any], remote_run_dir: Op
 
     bundle_path = run_dir / "run_bundle.tar.gz"
     with tarfile.open(bundle_path, "w:gz") as tar:
-        for path in run_dir.rglob("*"):
-            if not path.is_file() or path == bundle_path:
+        for path in sorted(run_dir.rglob("*")):
+            if path == bundle_path:
                 continue
-            arcname = path.relative_to(run_dir)
-            tar.add(path, arcname=str(arcname))
+            arcname = str(path.relative_to(run_dir))
+            if path.is_dir():
+                # Keep empty directories (e.g. outputs/): SLURM needs the --output/--error directory to exist.
+                tar.add(path, arcname=arcname, recursive=False)
+            elif path.is_file():
+                tar.add(path, arcname=arcname)
 
     return {
         "run_dir": str(run_dir),

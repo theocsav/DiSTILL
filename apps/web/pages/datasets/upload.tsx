@@ -1,5 +1,7 @@
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+
+import Layout from "../../components/Layout";
 
 import {
   Dataset,
@@ -48,6 +50,7 @@ export default function DatasetUploadPage() {
   const [activeFile, setActiveFile] = useState("");
   const [checksumNote, setChecksumNote] = useState("");
   const [paused, setPaused] = useState(false);
+  const pausedRef = useRef(false);
   const [retryCount, setRetryCount] = useState(0);
   const [etaSeconds, setEtaSeconds] = useState<number | null>(null);
   const [fileProgress, setFileProgress] = useState<Record<string, number>>({});
@@ -117,6 +120,17 @@ export default function DatasetUploadPage() {
     return created;
   }
 
+  function updatePaused(nextPaused: boolean) {
+    pausedRef.current = nextPaused;
+    setPaused(nextPaused);
+  }
+
+  async function waitUntilResumed(): Promise<void> {
+    while (pausedRef.current) {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+  }
+
   async function transferFile(
     dataset: string,
     role: UploadRole,
@@ -131,13 +145,12 @@ export default function DatasetUploadPage() {
     setFileProgress((prev) => ({ ...prev, [role]: Math.floor((offset / file.size) * 100) }));
 
     while (offset < file.size) {
-      while (paused) {
-        await new Promise((resolve) => setTimeout(resolve, 200));
-      }
+      await waitUntilResumed();
       const end = Math.min(offset + CHUNK_SIZE_BYTES, file.size);
       const chunk = file.slice(offset, end);
       let chunkUploaded = false;
       for (let attempt = 1; attempt <= MAX_CHUNK_RETRIES; attempt += 1) {
+        await waitUntilResumed();
         try {
           const result = await uploadChunk(session.upload_id, offset, chunk);
           offset = Number(result.received_bytes || end);
@@ -168,6 +181,7 @@ export default function DatasetUploadPage() {
       setFileProgress((prev) => ({ ...prev, [role]: Math.floor((offset / file.size) * 100) }));
     }
 
+    await waitUntilResumed();
     const completed = await completeUploadSession(session.upload_id);
     if (!completed.completed) {
       throw new Error(`Upload did not complete for ${file.name}.`);
@@ -208,7 +222,7 @@ export default function DatasetUploadPage() {
     setStatus("");
     setLoading(true);
     setProgress(0);
-    setPaused(false);
+    updatePaused(false);
     setRetryCount(0);
     setEtaSeconds(null);
     setFileProgress({ staged: 0, metadata: 0, reference: 0, nmf_artifact: 0 });
@@ -360,9 +374,14 @@ export default function DatasetUploadPage() {
   }
 
   return (
-    <main className="page">
+    <Layout title="Datasets" user={currentUser}>
+      <div className="page-header">
+        <div>
+          <h1>Datasets</h1>
+        </div>
+      </div>
       <section className="panel">
-        <h1>Public Dataset Upload</h1>
+        <h2>Upload a dataset</h2>
         <p className="muted">Uploaded datasets are visible to everyone in the shared registry.</p>
         <form className="auth-form" onSubmit={handleSubmit}>
           <div className="row">
@@ -470,7 +489,7 @@ export default function DatasetUploadPage() {
             <button
               type="button"
               className="ghost"
-              onClick={() => setPaused((prev) => !prev)}
+              onClick={() => updatePaused(!pausedRef.current)}
               disabled={!loading}
             >
               {paused ? "Resume" : "Pause"}
@@ -500,7 +519,7 @@ export default function DatasetUploadPage() {
       </section>
 
       {status ? (
-        <section className="status">
+        <section className="notice info">
           <p>{status}</p>
         </section>
       ) : null}
@@ -569,6 +588,6 @@ export default function DatasetUploadPage() {
           ))}
         </div>
       </section>
-    </main>
+    </Layout>
   );
 }

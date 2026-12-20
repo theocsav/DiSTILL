@@ -133,3 +133,86 @@ def test_validation_surfaces_external_poller_compute_access_as_unknown(tmp_path:
     assert any("do not confirm HPG compute readability" in item for item in warnings)
     assert checks["compute_access"]["mode"] == "external_poller"
     assert checks["compute_access"]["cosmx_h5ad_path"] == "unknown_external_poller"
+
+
+def test_split_cell2loc_nmf_workflow_satisfies_downstream_artifact_contract(monkeypatch) -> None:
+    config = _base_config()
+    config["dataset_id"] = "dataset-1"
+    config["stages"] = ["cell2loc", "nmf", "post_nmf", "rcausal_mgm"]
+    config["mode"] = "poisson_redundancy_k"
+    config["k_min"] = 2
+    config["k_max"] = 8
+    config["check_join_keys"] = False
+    monkeypatch.setattr("app.validation.ARTIFACT_ROOTS", [Path("/tmp")])
+
+    monkeypatch.setattr(
+        "app.validation.get_dataset",
+        lambda dataset_id: {
+            "id": dataset_id,
+            "staged_path": "/tmp/cosmx.h5ad",
+            "cell_metadata_path": "/tmp/metadata.csv",
+            "schema_manifest": {
+                "obs_keys": ["patient", "fov"],
+                "has_spatial_coordinates": True,
+                "has_morphology": True,
+                "has_raw_counts": True,
+            },
+            "metadata_columns": ["CenterX_global_px", "CenterY_global_px", "fov", "cell_ID"],
+        },
+    )
+
+    errors, warnings, _checks = validate_config(config, check_paths=False)
+
+    assert errors == []
+    assert warnings == []
+
+    # An NMF-only stage in the same run also supplies the artifact consumed by
+    # post-NMF and RCausalMGM stages.
+    config["stages"] = ["nmf", "post_nmf", "rcausal_mgm"]
+    errors, warnings, _checks = validate_config(config, check_paths=False)
+    assert errors == []
+    assert warnings == []
+
+
+def test_cell2loc_requires_raw_inputs_and_spatial_contract(monkeypatch) -> None:
+    config = _base_config()
+    config["stages"] = ["cell2loc"]
+    config.pop("reference_h5ad_path")
+    config.pop("cell_metadata_path")
+    config["dataset_id"] = "dataset-1"
+    config["check_join_keys"] = False
+
+    monkeypatch.setattr(
+        "app.validation.get_dataset",
+        lambda _dataset_id: {
+            "id": "dataset-1",
+            "staged_path": "/tmp/cosmx.h5ad",
+            "schema_manifest": {"obs_keys": ["patient", "fov"], "has_raw_counts": True},
+            "metadata_columns": ["fov", "cell_ID"],
+            "metadata_manifest": {},
+        },
+    )
+
+    errors, _warnings, _checks = validate_config(config, check_paths=False)
+
+    assert "Missing required config key: reference_h5ad_path" in errors
+    assert "Missing required config key: cell_metadata_path" in errors
+    # With no embedded spatial coordinates, cell2loc follows the combined stage's
+    # raw-input data-contract check once its required inputs are supplied.
+    config["reference_h5ad_path"] = "/tmp/reference.h5ad"
+    config["cell_metadata_path"] = "/tmp/metadata.csv"
+    errors, _warnings, _checks = validate_config(config, check_paths=False)
+    assert any("cell2loc requires spatial coordinates" in error for error in errors)
+
+
+def test_nmf_only_validates_rank_bounds_without_raw_inputs() -> None:
+    config = _base_config()
+    config["stages"] = ["nmf"]
+    config.pop("cosmx_h5ad_path")
+    config["mode"] = "poisson_redundancy_k"
+    config["k_min"] = 8
+    config["k_max"] = 2
+
+    errors, _warnings, _checks = validate_config(config, check_paths=False)
+
+    assert "k_max >= k_min" in " ".join(errors)

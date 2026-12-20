@@ -135,6 +135,26 @@ def update_run(run_id: int, **fields: Any) -> None:
         conn.commit()
 
 
+TERMINAL_STATUSES = ("succeeded", "failed", "canceled", "error")
+
+
+def update_run_unless_terminal(run_id: int, **fields: Any) -> bool:
+    """Compare-and-set update: leaves runs that already finished untouched. Returns True if updated."""
+    if not fields:
+        return False
+    fields["updated_at"] = utc_now()
+    columns = ", ".join([f"{key} = ?" for key in fields.keys()])
+    placeholders = ", ".join("?" for _ in TERMINAL_STATUSES)
+    values = list(fields.values()) + [run_id, *TERMINAL_STATUSES]
+    with get_conn() as conn:
+        cur = conn.execute(
+            f"UPDATE runs SET {columns} WHERE id = ? AND status NOT IN ({placeholders})",
+            values,
+        )
+        conn.commit()
+        return cur.rowcount > 0
+
+
 def append_run_message(run_id: int, message: str, max_chars: int = 16000) -> None:
     if not message:
         return
@@ -151,6 +171,16 @@ def append_run_message(run_id: int, message: str, max_chars: int = 16000) -> Non
     if len(combined) > max_chars:
         combined = combined[-max_chars:]
     update_run(run_id, message=combined)
+
+
+def run_name_exists(run_name: str) -> bool:
+    with get_conn() as conn:
+        # A creation attempt that failed validation (status error, never submitted) does not hold the name.
+        cur = conn.execute(
+            "SELECT 1 FROM runs WHERE run_name = ? AND NOT (status = 'error' AND job_id IS NULL) LIMIT 1",
+            (run_name,),
+        )
+        return cur.fetchone() is not None
 
 
 def fetch_run(run_id: int) -> Optional[Dict[str, Any]]:
@@ -211,6 +241,17 @@ def claim_next_run(lease_seconds: int) -> Optional[Dict[str, Any]]:
     claim_id = uuid.uuid4().hex
     with get_conn() as conn:
         conn.execute("BEGIN IMMEDIATE")
+        # Runs that already finished (canceled while queued, or failed on a previous claim) must never
+        # be handed out again; drop their queue rows instead.
+        placeholders = ", ".join("?" for _ in TERMINAL_STATUSES)
+        conn.execute(
+            f"""
+            DELETE FROM run_queue
+            WHERE run_id IN (SELECT id FROM runs WHERE status IN ({placeholders}))
+               OR run_id NOT IN (SELECT id FROM runs)
+            """,
+            TERMINAL_STATUSES,
+        )
         cur = conn.execute(
             """
             SELECT run_id, submit

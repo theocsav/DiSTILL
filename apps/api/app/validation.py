@@ -10,7 +10,15 @@ from .storage import enforce_allowed_path
 
 RAW_STAGE_REQUIRED_KEYS = ("cosmx_h5ad_path", "reference_h5ad_path", "cell_metadata_path")
 PATH_KEYS = RAW_STAGE_REQUIRED_KEYS + ("cosmx_with_nmf_path", "ref_model_dir")
-ALLOWED_STAGES = ("cell2loc_nmf", "post_nmf", "rcausal_mgm", "mlp", "report")
+ALLOWED_STAGES = (
+    "cell2loc_nmf", "cell2loc", "nmf", "post_nmf", "rcausal_mgm", "mlp", "visium_cell2loc", "niche_protocol", "report",
+)
+# Required keys of the cross-organ Visium stages (full checks live in run_pipeline.py; docs/NICHE_PROTOCOL.md).
+STAGE_REQUIRED_KEYS = {
+    "visium_cell2loc": ("visium_project_root", "visium_reference_name"),
+    "niche_protocol": ("protocol_prepared_dir", "protocol_abundances_dir", "protocol_runs"),
+}
+STAGE_PATH_KEYS = {"visium_cell2loc": ("visium_project_root",), "niche_protocol": ("protocol_prepared_dir",)}
 ALLOWED_MODES = ("fixed_k", "elbow_k", "poisson_redundancy_k", "poisson_cumulative_improvement_k")
 DEFAULT_POST_NMF_NOTEBOOK = "pipeline_assets/IBD_Post_NMF_Analysis.ipynb"
 DEFAULT_RCAUSAL_NOTEBOOK = "pipeline_assets/IBD_RCausalMGM_Preparation.ipynb"
@@ -104,14 +112,17 @@ def _validate_stage_data_contract(
     warnings: List[str],
     checks: Dict[str, Any],
 ) -> None:
-    if "post_nmf" in stages and "cell2loc_nmf" not in stages and not config.get("cosmx_with_nmf_path"):
+    has_raw_stage = "cell2loc_nmf" in stages or "cell2loc" in stages
+    has_nmf_stage = "cell2loc_nmf" in stages or "nmf" in stages
+
+    if "post_nmf" in stages and not has_nmf_stage and not config.get("cosmx_with_nmf_path"):
         errors.append(
             "post_nmf without cell2loc_nmf requires cosmx_with_nmf_path or an existing <output_dir>/cosmx_with_nmf.h5ad artifact."
         )
 
     if (
         "rcausal_mgm" in stages
-        and "cell2loc_nmf" not in stages
+        and not has_nmf_stage
         and not config.get("rcausal_h5ad_path")
         and not config.get("rcausal_niche_h5ad_path")
     ):
@@ -148,10 +159,11 @@ def _validate_stage_data_contract(
     has_morphology = bool(manifest.get("has_morphology")) or bool(metadata_manifest.get("has_morphology")) or _has_morphology(obs_columns) or _has_morphology(metadata_columns)
     has_nmf_labels = bool(manifest.get("has_nmf_labels")) or _has_any(obs_columns, NMF_LABEL_COLUMNS)
 
-    if "cell2loc_nmf" in stages:
+    if has_raw_stage:
+        raw_stage_name = "cell2loc_nmf" if "cell2loc_nmf" in stages else "cell2loc"
         if not has_coords:
             errors.append(
-                "cell2loc_nmf requires spatial coordinates in h5ad obs or metadata CSV: CenterX_global_px and CenterY_global_px."
+                f"{raw_stage_name} requires spatial coordinates in h5ad obs or metadata CSV: CenterX_global_px and CenterY_global_px."
             )
 
     if "post_nmf" in stages:
@@ -163,7 +175,7 @@ def _validate_stage_data_contract(
             errors.append(
                 "post_nmf requires morphology in h5ad obs or metadata CSV: provide Area or both Width and Height."
             )
-        if "cell2loc_nmf" not in stages:
+        if not has_nmf_stage:
             standalone_nmf_path = config.get("cosmx_with_nmf_path")
             if standalone_nmf_path:
                 try:
@@ -176,7 +188,7 @@ def _validate_stage_data_contract(
                         )
                 except Exception as exc:
                     errors.append(f"post_nmf standalone input unreadable: {standalone_nmf_path} ({exc})")
-        elif not has_nmf_labels:
+        elif "cell2loc_nmf" in stages and not has_nmf_labels:
             warnings.append(
                 "post_nmf will rely on cell2loc_nmf to generate NMF_factor before downstream analysis."
             )
@@ -190,7 +202,7 @@ def _validate_stage_data_contract(
             warnings.append(
                 "rcausal_mgm is most reliable when Area or Width/Height are available in h5ad obs or metadata CSV."
             )
-        if "cell2loc_nmf" not in stages and not has_nmf_labels:
+        if not has_nmf_stage and not has_nmf_labels:
             warnings.append(
                 "rcausal_mgm standalone runs should point to an NMF-annotated h5ad; the raw cosmx_h5ad_path does not expose NMF_factor."
             )
@@ -291,26 +303,40 @@ def validate_config(
         errors.append("stages must be a list of stage names.")
         stages = []
 
-    required_keys = list(RAW_STAGE_REQUIRED_KEYS if "cell2loc_nmf" in stages else ("cosmx_h5ad_path",))
+    required_keys = list(
+        RAW_STAGE_REQUIRED_KEYS
+        if "cell2loc_nmf" in stages or "cell2loc" in stages
+        else ("cosmx_h5ad_path",) if "post_nmf" in stages or "rcausal_mgm" in stages else ()
+    )
     for key in required_keys:
         if not config.get(key):
             errors.append(f"Missing required config key: {key}")
+    for stage in ("visium_cell2loc", "niche_protocol"):
+        if stage not in stages:
+            continue
+        for key in STAGE_REQUIRED_KEYS[stage]:
+            if not config.get(key):
+                errors.append(f"Missing required config key for {stage}: {key}")
+        for key in STAGE_PATH_KEYS[stage]:
+            record_path_checks(key, config.get(key))
 
     mode = config.get("mode", "fixed_k")
-    if mode == "fixed_k":
-        if config.get("n_components") is None and config.get("k") is None:
-            errors.append("Fixed-k mode requires n_components or k.")
-    elif mode in ("elbow_k", "poisson_redundancy_k", "poisson_cumulative_improvement_k"):
-        k_min = int(config.get("k_min", 2))
-        k_max = int(config.get("k_max", 20))
-        if k_max < k_min:
-            errors.append(f"{mode} requires k_max >= k_min.")
-        if mode == "poisson_cumulative_improvement_k":
-            target = float(config.get("poisson_cumulative_improvement_target", 0.95))
-            if target <= 0 or target > 1:
-                errors.append("poisson_cumulative_improvement_target must be in the interval (0, 1].")
-    else:
+    # run_pipeline.py rejects an unknown mode whatever the stages, so preflight must too.
+    if mode not in ("fixed_k", "elbow_k", "poisson_redundancy_k", "poisson_cumulative_improvement_k"):
         errors.append("mode must be fixed_k, elbow_k, poisson_redundancy_k, or poisson_cumulative_improvement_k.")
+    elif "cell2loc_nmf" in stages or "nmf" in stages:
+        if mode == "fixed_k":
+            if config.get("n_components") is None and config.get("k") is None:
+                errors.append("Fixed-k mode requires n_components or k.")
+        elif mode in ("elbow_k", "poisson_redundancy_k", "poisson_cumulative_improvement_k"):
+            k_min = int(config.get("k_min", 2))
+            k_max = int(config.get("k_max", 20))
+            if k_max < k_min:
+                errors.append(f"{mode} requires k_max >= k_min.")
+            if mode == "poisson_cumulative_improvement_k":
+                target = float(config.get("poisson_cumulative_improvement_target", 0.95))
+                if target <= 0 or target > 1:
+                    errors.append("poisson_cumulative_improvement_target must be in the interval (0, 1].")
 
     output_dir = config.get("output_dir")
     if output_dir:
@@ -339,7 +365,7 @@ def validate_config(
             metadata_manifest = dataset.get("metadata_manifest", {})
             metadata_path = dataset.get("cell_metadata_path")
             metadata_embedded = bool(manifest.get("has_spatial_coordinates")) and bool(manifest.get("has_morphology"))
-            metadata_required = "cell2loc_nmf" in stages and not metadata_embedded
+            metadata_required = ("cell2loc_nmf" in stages or "cell2loc" in stages) and not metadata_embedded
             if metadata_required and not metadata_path:
                 errors.append(f"Dataset {dataset_id} missing cell_metadata_path.")
 
@@ -350,7 +376,7 @@ def validate_config(
                 warnings.append(f"Dataset manifest missing preferred obs keys: {', '.join(missing_obs)}")
             require_raw = config.get("require_raw_counts", True)
             if require_raw and manifest and not manifest.get("has_raw_counts", False):
-                if "cell2loc_nmf" in stages:
+                if "cell2loc_nmf" in stages or "cell2loc" in stages:
                     errors.append("Dataset schema manifest reports no raw counts.")
                 else:
                     warnings.append("Dataset schema manifest reports no raw counts.")
@@ -433,7 +459,7 @@ def validate_config(
             h5ad_value = config.get("cosmx_h5ad_path")
             metadata_value = config.get("cell_metadata_path")
             if not h5ad_value or not metadata_value:
-                if "cell2loc_nmf" in stages:
+                if "cell2loc_nmf" in stages or "cell2loc" in stages:
                     raise RuntimeError("cosmx_h5ad_path and cell_metadata_path are required for join-key validation.")
                 checks["join_keys"] = {"status": "skipped", "reason": "cell_metadata_path not provided for downstream-only run."}
                 return errors, warnings, checks

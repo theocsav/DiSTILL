@@ -127,9 +127,10 @@ are correct and should not be "simplified" away:
 - **No upstream leakage.** The post-NMF notebook computes FDR-filtered
   `selected_enrichment_features`, but the tables handed to the MLP
   (`enrichment_features_fov.parquet`, `niche_gene_features_fov.parquet`) are written
-  from the *unfiltered* column lists. The only thing taken from
-  `combined_features_filtered.parquet` is the `nmf_prop_*` columns, which are
-  unsupervised. The MLP therefore selects from the full candidate pool in-fold.
+  from the *unfiltered* column lists. The composition branch is selected by
+  `NICHERUNNER_COMPOSITION_PREFIX` (default `nmf_prop_`; NOVAE uses
+  `novae_prop_`), and the script fails closed when no matching columns exist.
+  The MLP therefore selects from the full candidate pool in-fold.
 - **Honest labelling.** The full-data SHAP model prints
   `"not part of unbiased evaluation"`.
 

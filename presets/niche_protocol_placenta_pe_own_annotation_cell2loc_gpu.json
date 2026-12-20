@@ -1,0 +1,32 @@
+{
+  "id": "niche_protocol_placenta_pe_own_annotation_cell2loc_gpu",
+  "label": "Placenta GSE319236 Visium, section-wise cell2location, our marker-based reference (sensitivity) (GPU)",
+  "organ": "placenta",
+  "platform": "visium",
+  "run_name": "niche_protocol_placenta_pe_own_annotation_cell2loc_gpu",
+  "stages": [
+    "visium_cell2loc"
+  ],
+  "visium_project_root": "/blue/kejun.huang/vasco.hinostroza/placenta_pe",
+  "visium_reference_name": "placenta_reference.h5ad",
+  "visium_cell2loc_accelerator": "gpu",
+  "provenance": "scripts/niche_protocol_inputs/placenta/placenta_annotate_reference.py + placenta_prepare_reference.py",
+  "visium_section_slurm": {
+    "cpus_per_task": 4,
+    "mem": "24G",
+    "time": "04:00:00",
+    "qos": "kejun.huang",
+    "gres": "gpu:l4:1"
+  },
+  "slurm": {
+    "enabled": true,
+    "job_name": "niche_protocol_placenta_pe_own_annotatio",
+    "account": "kejun.huang",
+    "qos": "kejun.huang",
+    "gres": "gpu:l4:1",
+    "cpus_per_task": 4,
+    "mem": "96gb",
+    "time": "24:00:00",
+    "conda_env": "/blue/kejun.huang/vasco.hinostroza/nicherunner/conda/envs/ibd_cosmx_k4"
+  }
+}

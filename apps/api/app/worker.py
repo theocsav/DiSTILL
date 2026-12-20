@@ -5,7 +5,15 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .db import fetch_run, list_runs, mark_run_running, next_queued_run, remove_from_queue, update_run
+from .db import (
+    fetch_run,
+    list_runs,
+    mark_run_running,
+    next_queued_run,
+    remove_from_queue,
+    update_run,
+    update_run_unless_terminal,
+)
 from .runner import prepare_run
 from .settings import (
     CLEANUP_INTERVAL_SECONDS,
@@ -22,16 +30,18 @@ TERMINAL_STATUSES = {"succeeded", "failed", "canceled", "error"}
 
 
 def map_slurm_state(state: str) -> str:
-    state = state.upper()
-    if state in {"PENDING", "CONFIGURING"}:
+    # sacct reports e.g. "CANCELLED by 12345" or "CANCELLED+"; only the first word matters.
+    parts = state.strip().upper().split()
+    state = parts[0].rstrip("+") if parts else ""
+    if state in {"PENDING", "CONFIGURING", "REQUEUED", "RESIZING", "SUSPENDED"}:
         return "queued"
-    if state in {"RUNNING", "COMPLETING"}:
+    if state in {"RUNNING", "COMPLETING", "STAGE_OUT"}:
         return "running"
-    if state in {"COMPLETED"}:
+    if state == "COMPLETED":
         return "succeeded"
-    if state in {"CANCELLED", "CANCELLED+"}:
+    if state in {"CANCELLED", "REVOKED"}:
         return "canceled"
-    if state in {"FAILED", "TIMEOUT", "NODE_FAIL", "OUT_OF_MEMORY"}:
+    if state in {"FAILED", "TIMEOUT", "NODE_FAIL", "OUT_OF_MEMORY", "PREEMPTED", "BOOT_FAIL", "DEADLINE"}:
         return "failed"
     return "unknown"
 
@@ -75,7 +85,7 @@ def loop() -> None:
                 info = get_job_info(job_id)
                 if info and info.get("state"):
                     mapped = map_slurm_state(str(info["state"]))
-                    update_run(
+                    update_run_unless_terminal(
                         run["id"],
                         status=mapped,
                         slurm_state=info.get("state"),

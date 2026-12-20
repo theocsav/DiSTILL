@@ -318,7 +318,6 @@ def cleanup_stale_uploads(ttl_hours: int) -> Dict[str, int]:
             if age_seconds < ttl_seconds:
                 continue
             temp_path = Path(str(manifest.get("temp_path", ""))).resolve()
-            final_path = Path(str(manifest.get("final_path", ""))).resolve()
             for candidate in (temp_path,):
                 if candidate and candidate.exists():
                     try:
@@ -327,13 +326,9 @@ def cleanup_stale_uploads(ttl_hours: int) -> Dict[str, int]:
                         removed_temp_files += 1
                     except Exception:
                         pass
-            # If upload never completed and a final path somehow exists from partial runs, remove it.
-            if not manifest.get("completed", False) and final_path and final_path.exists():
-                try:
-                    enforce_allowed_path(final_path, ARTIFACT_ROOTS)
-                    final_path.unlink()
-                except Exception:
-                    pass
+            # Never delete final_path here: an incomplete session only ever wrote temp_path, and
+            # final_path is shared by every upload of the same dataset/role/filename, so a file at
+            # that path belongs to an earlier, completed upload that a registered dataset uses.
             session_file.unlink(missing_ok=True)
             removed_sessions += 1
         except Exception:

@@ -1,0 +1,83 @@
+{
+  "id": "niche_protocol_placenta_pe_own_annotation_visium",
+  "label": "Placenta GSE319236 Visium Control/PE, niche protocol, our marker-based reference (sensitivity)",
+  "organ": "placenta",
+  "platform": "visium",
+  "run_name": "niche_protocol_placenta_pe_own_annotation_visium",
+  "stages": [
+    "niche_protocol"
+  ],
+  "protocol_prepared_dir": "/blue/kejun.huang/vasco.hinostroza/placenta_pe/prepared/full",
+  "protocol_abundances_dir": "/blue/kejun.huang/vasco.hinostroza/placenta_pe/cell2location/full",
+  "protocol_common_args": [
+    "--control",
+    "Control",
+    "--case",
+    "PE"
+  ],
+  "protocol_runs": [
+    {
+      "name": "rank",
+      "stage": "select-rank",
+      "args": [
+        "--design",
+        "primary"
+      ],
+      "slurm": {
+        "cpus_per_task": 16,
+        "mem": "48G",
+        "time": "12:00:00"
+      }
+    },
+    {
+      "name": "primary",
+      "stage": "compare",
+      "args": [
+        "--rank-file",
+        "{protocol_output_dir}/rank/rank_selection.json",
+        "--design",
+        "primary",
+        "--permutations",
+        "1000",
+        "--shuffles",
+        "100"
+      ],
+      "slurm": {
+        "cpus_per_task": 16,
+        "mem": "64G",
+        "time": "48:00:00"
+      }
+    },
+    {
+      "name": "primary_repeated",
+      "stage": "compare",
+      "args": [
+        "--rank-file",
+        "{protocol_output_dir}/rank/rank_selection.json",
+        "--design",
+        "primary",
+        "--repeat-splits",
+        "10",
+        "--split-folds",
+        "5"
+      ],
+      "slurm": {
+        "cpus_per_task": 4,
+        "mem": "48G",
+        "time": "48:00:00"
+      }
+    }
+  ],
+  "provenance": "deliverables/placenta_preeclampsia_visium/hpg_submit_placenta_protocol.sh; scripts/niche_protocol_inputs/placenta/placenta_annotate_reference.py + placenta_prepare_reference.py",
+  "report_notes": "Declared: PVBP EG - G primary; pvbp_late is the gestational-age control (GA-only rule BA 0.58).",
+  "slurm": {
+    "enabled": true,
+    "job_name": "niche_protocol_placenta_pe_own_annotatio",
+    "account": "kejun.huang",
+    "qos": "kejun.huang-b",
+    "cpus_per_task": 16,
+    "mem": "64gb",
+    "time": "48:00:00",
+    "conda_env": "/blue/kejun.huang/vasco.hinostroza/nicherunner/conda/envs/ibd_cosmx_k4"
+  }
+}
