@@ -88,3 +88,13 @@ updated_text.tex
 
 !apps/web/pages/runs/
 !apps/web/pages/runs/[id].tsx
+
+# Local scratch and stray files
+NUL
+.tmp/
+.pytest_tmp/
+masld_pytest_tmp/
+.ruff_cache/
+patient_fov_summary.zip
+pdf-verify-render.png
+texput.log

@@ -121,7 +121,7 @@ def test_shuffle_keeps_composition_and_breaks_arrangement(cohort):
     c_s, e_s = brain.geometry_arrays(d["rows"], d["xy"], d["diameter"], shuffled, RANK)
     np.testing.assert_allclose(c_s, d["c"])
     # The synthetic factors are spatially clustered, so same-factor (diagonal) enrichment must fall.
-    diagonal = [i for i, (a, b) in enumerate(zip(*np.triu_indices(RANK))) if a == b]
+    diagonal = [i for i, (a, b) in enumerate(zip(*np.triu_indices(RANK), strict=False)) if a == b]
     assert e_s[:, diagonal].mean() < d["e"][:, diagonal].mean()
 
 
@@ -239,7 +239,6 @@ def test_svm_score_is_half_at_the_decision_boundary():
 
 def test_permutation_worker_passes_classifier(cohort):
     fovs, cache = cohort["fovs"], cohort["cache"]
-    labels = np.where(fovs.donor.str.startswith("SSc"), brain.CASE, brain.CONTROL)
     donor_labels = brain.donor_label_vector(cache, fovs)
     fov_donor = np.searchsorted(cache["donors"], fovs.donor.to_numpy())
     groups = fovs.donor.to_numpy()
@@ -300,5 +299,5 @@ def test_rank_rule_matches_skin_selector():
     errors = 100 * np.exp(-0.35 * (np.arange(2, 21) - 2)) + 5
     curve = pd.DataFrame({"k": range(2, 21), "mean_reconstruction_error": errors, "n_runs": 10})
     rank, fraction = brain.choose_rank(curve)
-    first = next(k for k, f in zip(range(2, 21), (errors[0] - errors) / (errors[0] - errors[-1])) if f >= 0.75)
+    first = next(k for k, f in zip(range(2, 21), (errors[0] - errors) / (errors[0] - errors[-1]), strict=False) if f >= 0.75)
     assert rank == first and fraction[rank - 2] >= 0.75 > fraction[rank - 3]

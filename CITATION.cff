@@ -1,0 +1,55 @@
+cff-version: 1.2.0
+message: "If you use DiSTILL, please cite the paper below."
+title: "DiSTILL: A Hybrid Cloud-HPC Workflow System for Reproducible Spatial Transcriptomics Analysis"
+type: software
+repository-code: "https://github.com/theocsav/DiSTILL"
+authors:
+  - family-names: Tan
+    given-names: Myles Joshua Toledo
+  - family-names: Hinostroza Fuentes
+    given-names: Vasco Gerardo
+  - family-names: Yerra
+    given-names: Nikhil
+  - family-names: Kapetanaki
+    given-names: Maria
+  - family-names: Rashidi
+    given-names: Parisa
+  - family-names: Huang
+    given-names: Kejun
+  - family-names: Benos
+    given-names: Panayiotis V.
+preferred-citation:
+  type: conference-paper
+  title: "DiSTILL: A Hybrid Cloud-HPC Workflow System for Reproducible Spatial Transcriptomics Analysis"
+  collection-title: "2026 IEEE Conference on Computational Intelligence in Bioinformatics and Computational Biology (CIBCB)"
+  publisher:
+    name: IEEE
+  year: 2026
+  authors:
+    - family-names: Tan
+      given-names: Myles Joshua Toledo
+    - family-names: Hinostroza Fuentes
+      given-names: Vasco Gerardo
+    - family-names: Yerra
+      given-names: Nikhil
+    - family-names: Kapetanaki
+      given-names: Maria
+    - family-names: Rashidi
+      given-names: Parisa
+    - family-names: Huang
+      given-names: Kejun
+    - family-names: Benos
+      given-names: Panayiotis V.
+references:
+  - type: article
+    title: "Engineering Spatial and Molecular Features from Cellular Niches to Inform Predictions of Inflammatory Bowel Disease"
+    year: 2025
+    doi: 10.48550/arXiv.2509.09923
+    url: "https://arxiv.org/abs/2509.09923"
+    authors:
+      - family-names: Tan
+        given-names: Myles Joshua Toledo
+      - family-names: Kapetanaki
+        given-names: Maria
+      - family-names: Benos
+        given-names: Panayiotis V.
