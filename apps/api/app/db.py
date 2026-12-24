@@ -1,3 +1,4 @@
+import logging
 import sqlite3
 import uuid
 from contextlib import contextmanager
@@ -5,6 +6,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterator, List, Optional
 
 from .settings import DB_PATH, DB_TIMEOUT_SECONDS
+
+logger = logging.getLogger(__name__)
 
 
 @contextmanager
@@ -95,10 +98,19 @@ def init_db() -> None:
             "submitted_at": "TEXT",
             "started_at": "TEXT",
             "finished_at": "TEXT",
+            # Username that created the run; NULL for runs created before ownership existed,
+            # which only administrators can see.
+            "created_by": "TEXT",
         }
         for name, column_type in missing.items():
             if name not in columns:
                 conn.execute(f"ALTER TABLE runs ADD COLUMN {name} {column_type}")
+
+        try:
+            # Each run owns RUNS_DIR/<run_name>; the API checks first, the index closes the race.
+            conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_runs_run_name ON runs (run_name)")
+        except sqlite3.IntegrityError:
+            logger.warning("Duplicate run names exist; run names are not enforced unique by the database.")
 
         columns = {row["name"] for row in conn.execute("PRAGMA table_info(run_queue)").fetchall()}
         if "submit" not in columns:
@@ -110,16 +122,23 @@ def init_db() -> None:
         conn.commit()
 
 
-def create_run(run_name: str, status: str = "created") -> int:
+class DuplicateRunName(ValueError):
+    pass
+
+
+def create_run(run_name: str, status: str = "created", created_by: Optional[str] = None) -> int:
     created = utc_now()
     with get_conn() as conn:
-        cur = conn.execute(
-            """
-            INSERT INTO runs (run_name, status, created_at, updated_at)
-            VALUES (?, ?, ?, ?)
-            """,
-            (run_name, status, created, created),
-        )
+        try:
+            cur = conn.execute(
+                """
+                INSERT INTO runs (run_name, status, created_by, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (run_name, status, created_by, created, created),
+            )
+        except sqlite3.IntegrityError as exc:
+            raise DuplicateRunName(f"A run named '{run_name}' already exists.") from exc
         conn.commit()
         return int(cur.lastrowid)
 
@@ -181,6 +200,12 @@ def run_name_exists(run_name: str) -> bool:
             (run_name,),
         )
         return cur.fetchone() is not None
+
+
+def fetch_run_by_name(run_name: str) -> Optional[Dict[str, Any]]:
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM runs WHERE run_name = ? ORDER BY id LIMIT 1", (run_name,)).fetchone()
+        return dict(row) if row else None
 
 
 def fetch_run(run_id: int) -> Optional[Dict[str, Any]]:

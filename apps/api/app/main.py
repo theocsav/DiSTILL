@@ -30,6 +30,7 @@ from .auth import (
     verify_progress_token,
 )
 from .db import (
+    DuplicateRunName,
     claim_next_run,
     complete_claim,
     create_run,
@@ -37,6 +38,7 @@ from .db import (
     append_run_message,
     fetch_queue_item,
     fetch_run,
+    fetch_run_by_name,
     fetch_share_token,
     init_db,
     list_runs,
@@ -65,6 +67,7 @@ from .runner import (
     apply_dataset_registry,
     load_preset,
     prepare_run,
+    output_dir_run_name,
     prepare_run_bundle,
     resolve_run_paths,
     run_subprocess,
@@ -147,6 +150,7 @@ TERMINAL_RUN_STATUSES = {"succeeded", "failed", "canceled", "error"}
 # A run the poller may report on: it has been handed to the queue at least once.
 # Excludes "created", so a token holder cannot touch runs that were never dispatched.
 POLLER_REPORTABLE_STATUSES = VALID_RUN_STATUSES - {"created"}
+SLURM_JOB_ID_PATTERN = re.compile(r"\d+(?:[_+]\d+)?")
 
 
 def merge_run_config(base: dict, overrides: dict) -> dict:
@@ -177,6 +181,49 @@ def require_admin(username: str = Depends(require_session)) -> str:
     if not is_admin(username):
         raise HTTPException(status_code=403, detail="Administrator privileges required.")
     return username
+
+
+def _can_access_run(run: dict, username: str) -> bool:
+    return is_admin(username) or (bool(run.get("created_by")) and run.get("created_by") == username)
+
+
+def _fetch_owned_run(run_id: int, username: str) -> dict:
+    """Return the run if this user created it (administrators see every run).
+
+    Answers 404 rather than 403 for other users' runs, so run ids do not reveal what exists.
+    """
+    run = fetch_run(run_id)
+    if not run or not _can_access_run(run, username):
+        raise HTTPException(status_code=404, detail="Run not found")
+    return run
+
+
+def _require_dataset_owner(dataset: Optional[dict], username: str) -> None:
+    """Only the uploader (or an administrator) may change or replace a dataset.
+
+    Curated registry entries have no uploader, so only administrators can change them.
+    """
+    if not dataset or is_admin(username):
+        return
+    if not dataset.get("uploaded_by") or dataset.get("uploaded_by") != username:
+        raise HTTPException(
+            status_code=403,
+            detail=f"Dataset '{dataset.get('id')}' belongs to another user; only its uploader or an administrator can change it.",
+        )
+
+
+def _enforce_output_dir_owner(run_name: str, output_dir: Path, username: str) -> None:
+    """A run may write into another run's folder only if the same user owns both.
+
+    Split workflows point downstream runs at their upstream run's outputs, but output_dir is what
+    the artifact endpoints browse, so pointing it at someone else's run would expose their files.
+    """
+    other = output_dir_run_name(run_name, output_dir)
+    if not other or is_admin(username):
+        return
+    other_run = fetch_run_by_name(other)
+    if not other_run or other_run.get("created_by") != username:
+        raise HTTPException(status_code=400, detail=f"output_dir is inside another user's run folder (runs/{other}).")
 
 
 def require_queue_poller(x_queue_token: Optional[str] = Header(default=None, alias="X-Queue-Token")) -> None:
@@ -327,7 +374,7 @@ def get_datasets(
     return datasets
 
 
-@app.get("/datasets/public")
+@app.get("/datasets/public", dependencies=[Depends(require_session)])
 def get_public_datasets() -> list[dict]:
     datasets = list_datasets()
     return [item for item in datasets if bool(item.get("public"))]
@@ -345,6 +392,7 @@ def patch_dataset(
     existing = get_dataset(dataset_id)
     if not existing:
         raise HTTPException(status_code=404, detail="Dataset not found")
+    _require_dataset_owner(existing, username)
     updates = payload.model_dump(exclude_none=True)
     updates["updated_by"] = username
     updates["updated_at"] = datetime.now(timezone.utc).isoformat()
@@ -362,6 +410,7 @@ def remove_dataset(dataset_id: str, username: str = Depends(require_session)) ->
     existing = get_dataset(dataset_id)
     if not existing:
         raise HTTPException(status_code=404, detail="Dataset not found")
+    _require_dataset_owner(existing, username)
     deleted = delete_dataset(dataset_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Dataset not found")
@@ -466,6 +515,8 @@ async def upload_dataset(
             status_code=400,
             detail="dataset_id must match [a-z0-9][a-z0-9._-]{2,63}",
         )
+    # Uploading under an existing id replaces that dataset for everyone who runs it.
+    _require_dataset_owner(get_dataset(safe_id), username)
     safe_user = re.sub(r"[^a-z0-9._-]+", "_", username.strip().lower()).strip("._-")
     if not safe_user:
         raise HTTPException(status_code=400, detail="Invalid authenticated username for upload path.")
@@ -540,6 +591,7 @@ def finalize_uploaded_dataset(
     payload: UploadFinalizeDatasetRequest,
     username: str = Depends(require_session),
 ) -> dict:
+    _require_dataset_owner(get_dataset(payload.dataset_id.strip().lower()), username)
     upload_refs = {
         "staged": payload.staged_upload_id,
         "metadata": payload.cell_metadata_upload_id,
@@ -637,8 +689,11 @@ def get_presets(
 
 
 @app.get("/runs", response_model=list[RunResponse], dependencies=[Depends(require_session)])
-def get_runs() -> list[dict]:
-    return list_runs()
+def get_runs(username: str = Depends(require_session)) -> list[dict]:
+    runs = list_runs()
+    if is_admin(username):
+        return runs
+    return [run for run in runs if _can_access_run(run, username)]
 
 
 @app.post("/queue/claim", dependencies=[Depends(require_queue_poller)])
@@ -720,6 +775,10 @@ def queue_report_submission(
     slurm_job_id: str = Form(...),
     message: str = Form(default="Submitted by HPG poller"),
 ) -> dict:
+    slurm_job_id = slurm_job_id.strip()
+    # The id is later passed to scancel; a value such as "--user=svc" would cancel every job.
+    if not SLURM_JOB_ID_PATTERN.fullmatch(slurm_job_id):
+        raise HTTPException(status_code=400, detail="slurm_job_id must be a SLURM job id such as 123456.")
     ok = complete_claim(run_id, claim_id)
     run = fetch_run(run_id)
     if not run:
@@ -889,11 +948,8 @@ def preflight(payload: PreflightRequest) -> dict:
 
 
 @app.get("/runs/{run_id}", response_model=RunResponse, dependencies=[Depends(require_session)])
-def get_run(run_id: int) -> dict:
-    run = fetch_run(run_id)
-    if not run:
-        raise HTTPException(status_code=404, detail="Run not found")
-    return run
+def get_run(run_id: int, username: str = Depends(require_session)) -> dict:
+    return _fetch_owned_run(run_id, username)
 
 
 @app.post(
@@ -907,9 +963,7 @@ def create_share_link(
     request: Request,
     username: str = Depends(require_session),
 ) -> dict:
-    run = fetch_run(run_id)
-    if not run:
-        raise HTTPException(status_code=404, detail="Run not found")
+    _fetch_owned_run(run_id, username)
     ttl_hours = payload.expires_hours or PUBLIC_PROGRESS_TTL_HOURS
     token, jti, exp = create_progress_token(run_id, ttl_hours)
     expires_at = datetime.fromtimestamp(exp, tz=timezone.utc)
@@ -929,9 +983,8 @@ def create_share_link(
     response_model=list[ShareRunLinkSummary],
     dependencies=[Depends(require_session)],
 )
-def list_share_links(run_id: int) -> list[dict]:
-    if not fetch_run(run_id):
-        raise HTTPException(status_code=404, detail="Run not found")
+def list_share_links(run_id: int, username: str = Depends(require_session)) -> list[dict]:
+    _fetch_owned_run(run_id, username)
     return list_share_tokens(run_id)
 
 
@@ -939,9 +992,8 @@ def list_share_links(run_id: int) -> list[dict]:
     "/runs/{run_id}/share/{jti}",
     dependencies=[Depends(require_session), Depends(require_csrf)],
 )
-def revoke_share_link(run_id: int, jti: str) -> dict:
-    if not fetch_run(run_id):
-        raise HTTPException(status_code=404, detail="Run not found")
+def revoke_share_link(run_id: int, jti: str, username: str = Depends(require_session)) -> dict:
+    _fetch_owned_run(run_id, username)
     if not revoke_share_token(jti, run_id):
         raise HTTPException(status_code=404, detail="Share link not found or already revoked")
     return {"ok": True, "run_id": run_id, "jti": jti}
@@ -951,9 +1003,8 @@ def revoke_share_link(run_id: int, jti: str) -> dict:
     "/runs/{run_id}/share",
     dependencies=[Depends(require_session), Depends(require_csrf)],
 )
-def revoke_all_share_links(run_id: int) -> dict:
-    if not fetch_run(run_id):
-        raise HTTPException(status_code=404, detail="Run not found")
+def revoke_all_share_links(run_id: int, username: str = Depends(require_session)) -> dict:
+    _fetch_owned_run(run_id, username)
     revoked = revoke_share_tokens_for_run(run_id)
     return {"ok": True, "run_id": run_id, "revoked": revoked}
 
@@ -998,7 +1049,7 @@ def public_run_progress(token: str = Query(..., min_length=16)) -> dict:
     response_model=DryRunResponse,
     dependencies=[Depends(require_session), Depends(require_csrf)],
 )
-def dry_run(payload: DryRunRequest) -> dict:
+def dry_run(payload: DryRunRequest, username: str = Depends(require_session)) -> dict:
     if not payload.config and not payload.preset_path:
         raise HTTPException(status_code=400, detail="Provide preset_path or config")
 
@@ -1017,6 +1068,13 @@ def dry_run(payload: DryRunRequest) -> dict:
     if not run_name:
         raise HTTPException(status_code=400, detail="run_name is required")
     config["run_name"] = run_name
+    if run_name_exists(run_name):
+        # A dry run writes runs/<run_name>/config.json, which an existing (possibly queued) run
+        # would then execute.
+        raise HTTPException(
+            status_code=409,
+            detail=f"A run named '{run_name}' already exists. Choose a new run name.",
+        )
 
     errors, warnings, checks = _validate_config_payload(config, payload.check_paths, payload.preset_path)
     if errors:
@@ -1026,6 +1084,7 @@ def dry_run(payload: DryRunRequest) -> dict:
         run_dir, output_dir, resolved_config = resolve_run_paths(run_name, config)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    _enforce_output_dir_owner(run_name, output_dir, username)
 
     run_dir.mkdir(parents=True, exist_ok=True)
     config_path = run_dir / "config.json"
@@ -1063,7 +1122,7 @@ def dry_run(payload: DryRunRequest) -> dict:
     return response
 
 
-def _create_run_from_config(run_name: str, config: dict, submit: bool, queue: bool) -> dict:
+def _create_run_from_config(run_name: str, config: dict, submit: bool, queue: bool, username: str) -> dict:
     if run_name_exists(run_name):
         # Runs with the same name would share runs/<run_name>/config.json, so a queued run could
         # execute another run's configuration.
@@ -1071,9 +1130,17 @@ def _create_run_from_config(run_name: str, config: dict, submit: bool, queue: bo
             status_code=409,
             detail=f"A run named '{run_name}' already exists. Choose a new run name.",
         )
-    run_id = create_run(run_name, status="queued" if (queue or (submit and QUEUE_ENABLED)) else "created")
+    try:
+        run_id = create_run(
+            run_name,
+            status="queued" if (queue or (submit and QUEUE_ENABLED)) else "created",
+            created_by=username,
+        )
+    except DuplicateRunName as exc:
+        raise HTTPException(status_code=409, detail=f"{exc} Choose a new run name.") from exc
     try:
         run_dir, output_dir, resolved_config = resolve_run_paths(run_name, config)
+        _enforce_output_dir_owner(run_name, output_dir, username)
         run_dir.mkdir(parents=True, exist_ok=True)
         config_path = run_dir / "config.json"
         config_path.write_text(json.dumps(resolved_config, indent=2), encoding="utf-8")
@@ -1135,7 +1202,7 @@ def _create_run_from_config(run_name: str, config: dict, submit: bool, queue: bo
 
 
 @app.post("/runs", response_model=RunResponse, dependencies=[Depends(require_session), Depends(require_csrf)])
-def create_run_endpoint(payload: RunCreate) -> dict:
+def create_run_endpoint(payload: RunCreate, username: str = Depends(require_session)) -> dict:
     if not payload.config and not payload.preset_path:
         raise HTTPException(status_code=400, detail="Provide preset_path or config")
 
@@ -1154,7 +1221,7 @@ def create_run_endpoint(payload: RunCreate) -> dict:
     if not run_name:
         raise HTTPException(status_code=400, detail="run_name is required")
 
-    return _create_run_from_config(run_name, config, payload.submit, payload.queue)
+    return _create_run_from_config(run_name, config, payload.submit, payload.queue, username)
 
 
 def _strip_runtime_keys(config: dict) -> dict:
@@ -1170,10 +1237,8 @@ def _strip_runtime_keys(config: dict) -> dict:
 
 
 @app.post("/runs/{run_id}/rerun", response_model=RunResponse, dependencies=[Depends(require_session), Depends(require_csrf)])
-def rerun_run(run_id: int, payload: RunRerun) -> dict:
-    run = fetch_run(run_id)
-    if not run:
-        raise HTTPException(status_code=404, detail="Run not found")
+def rerun_run(run_id: int, payload: RunRerun, username: str = Depends(require_session)) -> dict:
+    run = _fetch_owned_run(run_id, username)
     config_path = run.get("config_path")
     if not config_path:
         raise HTTPException(status_code=400, detail="Run has no config_path")
@@ -1199,7 +1264,7 @@ def rerun_run(run_id: int, payload: RunRerun) -> dict:
         config = apply_dataset_registry(config)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return _create_run_from_config(payload.run_name, config, payload.submit, payload.queue)
+    return _create_run_from_config(payload.run_name, config, payload.submit, payload.queue, username)
 
 
 def read_tail(path: Path, max_bytes: int = 65536) -> str:
@@ -1236,10 +1301,8 @@ def _artifact_root_for_run(run: dict) -> Path:
 
 
 @app.get("/runs/{run_id}/logs", dependencies=[Depends(require_session)])
-def get_logs(run_id: int, path: Optional[str] = Query(default=None)) -> dict:
-    run = fetch_run(run_id)
-    if not run:
-        raise HTTPException(status_code=404, detail="Run not found")
+def get_logs(run_id: int, path: Optional[str] = Query(default=None), username: str = Depends(require_session)) -> dict:
+    run = _fetch_owned_run(run_id, username)
     run_id_int = int(run["id"])
     log_path = find_synced_log(run_id_int, path)
     if log_path is None:
@@ -1267,10 +1330,8 @@ def get_logs(run_id: int, path: Optional[str] = Query(default=None)) -> dict:
 
 
 @app.get("/runs/{run_id}/artifacts", dependencies=[Depends(require_session)])
-def get_artifacts(run_id: int, path: Optional[str] = Query(default="")) -> dict:
-    run = fetch_run(run_id)
-    if not run:
-        raise HTTPException(status_code=404, detail="Run not found")
+def get_artifacts(run_id: int, path: Optional[str] = Query(default=""), username: str = Depends(require_session)) -> dict:
+    run = _fetch_owned_run(run_id, username)
     base = _artifact_root_for_run(run)
     if not base.exists():
         return {"items": []}
@@ -1281,10 +1342,8 @@ def get_artifacts(run_id: int, path: Optional[str] = Query(default="")) -> dict:
 
 
 @app.get("/runs/{run_id}/artifact", dependencies=[Depends(require_session)])
-def get_artifact(run_id: int, path: str = Query(...)) -> FileResponse:
-    run = fetch_run(run_id)
-    if not run:
-        raise HTTPException(status_code=404, detail="Run not found")
+def get_artifact(run_id: int, path: str = Query(...), username: str = Depends(require_session)) -> FileResponse:
+    run = _fetch_owned_run(run_id, username)
     base = _artifact_root_for_run(run)
     try:
         file_path = safe_join(base, path)
@@ -1297,10 +1356,8 @@ def get_artifact(run_id: int, path: str = Query(...)) -> FileResponse:
 
 
 @app.get("/runs/{run_id}/summary", dependencies=[Depends(require_session)])
-def get_run_summary(run_id: int) -> dict:
-    run = fetch_run(run_id)
-    if not run:
-        raise HTTPException(status_code=404, detail="Run not found")
+def get_run_summary(run_id: int, username: str = Depends(require_session)) -> dict:
+    run = _fetch_owned_run(run_id, username)
     base = _artifact_root_for_run(run)
     try:
         summary_path = safe_join(base, "artifacts/run_summary.json")
@@ -1312,10 +1369,8 @@ def get_run_summary(run_id: int) -> dict:
 
 
 @app.post("/runs/{run_id}/cancel", dependencies=[Depends(require_session), Depends(require_csrf)])
-def cancel_run(run_id: int) -> dict:
-    run = fetch_run(run_id)
-    if not run:
-        raise HTTPException(status_code=404, detail="Run not found")
+def cancel_run(run_id: int, username: str = Depends(require_session)) -> dict:
+    run = _fetch_owned_run(run_id, username)
     if run.get("status") in TERMINAL_RUN_STATUSES:
         raise HTTPException(status_code=409, detail=f"Run already finished (status={run.get('status')}).")
     job_id = run.get("job_id")
