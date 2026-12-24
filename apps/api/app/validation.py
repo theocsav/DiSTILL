@@ -41,7 +41,14 @@ class DependencyMissingError(RuntimeError):
     pass
 
 
+def _require_readable_input(path: Path) -> None:
+    # Preflight echoes column names back to the caller, so only read files inside ARTIFACT_ROOTS;
+    # otherwise any signed-in user could read the first line of any file on the API host.
+    enforce_allowed_path(path, ARTIFACT_ROOTS)
+
+
 def _read_h5ad_obs(path: Path):
+    _require_readable_input(path)
     try:
         import anndata as ad
         import numpy as np
@@ -57,6 +64,7 @@ def _read_h5ad_obs(path: Path):
 
 
 def _read_metadata_header(path: Path) -> list[str]:
+    _require_readable_input(path)
     try:
         import pandas as pd
     except ImportError as exc:

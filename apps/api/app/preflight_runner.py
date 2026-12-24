@@ -1,10 +1,13 @@
 import json
+import re
 import subprocess
 import time
 import uuid
+from pathlib import Path
 from typing import Any, Dict, Optional
 
 from .settings import (
+    ARTIFACT_ROOTS,
     PREFLIGHT_SLURM_POLL_SECONDS,
     PREFLIGHT_SLURM_TIMEOUT_SECONDS,
     RUNS_DIR,
@@ -12,6 +15,7 @@ from .settings import (
 )
 from .slurm import get_job_state
 from .ssh_exec import is_ssh_backend
+from .storage import enforce_allowed_path
 
 
 TERMINAL_SUCCESS = {"COMPLETED"}
@@ -32,6 +36,16 @@ def run_slurm_preflight(config: Dict[str, Any]) -> Dict[str, Any]:
     conda_env = slurm_cfg.get("conda_env")
     if not conda_env:
         return {"ok": False, "error": "preflight_slurm requires slurm.conda_env"}
+    slurm_errors = _validate_preflight_slurm(slurm_cfg)
+    if slurm_errors:
+        return {"ok": False, "error": "Invalid preflight SLURM settings: " + "; ".join(slurm_errors)}
+    for key in ("cosmx_h5ad_path", "cell_metadata_path"):
+        value = config.get(key)
+        if value:
+            try:
+                enforce_allowed_path(Path(value), ARTIFACT_ROOTS)
+            except ValueError:
+                return {"ok": False, "error": f"{key} is outside ARTIFACT_ROOTS."}
 
     try:
         version_check = subprocess.run(
@@ -101,6 +115,30 @@ def run_slurm_preflight(config: Dict[str, Any]) -> Dict[str, Any]:
         return {"ok": False, "error": "Preflight job completed but result.json is missing."}
     result = json.loads(result_path.read_text(encoding="utf-8"))
     return {"ok": True, "result": result}
+
+
+# These values go into #SBATCH lines and a bash script, so allow only plain scheduler tokens.
+_SLURM_TOKEN = re.compile(r"^[A-Za-z0-9_.,:@+=/%-]+$")
+_SLURM_TIME = re.compile(r"^(\d+-)?\d{1,3}(:\d{2}){0,2}$")
+_CONDA_ENV = re.compile(r"^[A-Za-z0-9_./~-]+$")
+
+
+def _validate_preflight_slurm(slurm_cfg: Dict[str, Any]) -> list[str]:
+    errors = []
+    for key in ("mem", "account", "partition", "qos", "output", "error"):
+        value = slurm_cfg.get(key)
+        if value not in (None, "") and not _SLURM_TOKEN.match(str(value)):
+            errors.append(f"{key} contains characters that are not allowed: {value!r}")
+    time_limit = slurm_cfg.get("time")
+    if time_limit not in (None, "") and not _SLURM_TIME.match(str(time_limit)):
+        errors.append(f"time must look like HH:MM:SS or D-HH:MM:SS; got {time_limit!r}")
+    cpus = slurm_cfg.get("cpus_per_task")
+    if cpus not in (None, "") and not str(cpus).isdigit():
+        errors.append(f"cpus_per_task must be a whole number; got {cpus!r}")
+    conda_env = slurm_cfg.get("conda_env")
+    if conda_env not in (None, "") and not _CONDA_ENV.match(str(conda_env)):
+        errors.append(f"conda_env must be an environment name or path without spaces; got {conda_env!r}")
+    return errors
 
 
 def _parse_job_id(output: str) -> Optional[str]:

@@ -124,7 +124,7 @@ class RunState(BaseModel):
 
 
 class RunResponse(RunState):
-    pass
+    created_by: Optional[str] = None
 
 
 class LoginRequest(BaseModel):

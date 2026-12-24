@@ -8,9 +8,11 @@ import tempfile
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
+from .db import run_name_exists
 from .registry import get_dataset
 from .settings import (
     ARTIFACT_ROOTS,
+    DATA_UPLOADS_DIR,
     PIPELINE_TIMEOUT_SECONDS,
     PRESETS_DIR,
     REPO_ROOT,
@@ -18,11 +20,25 @@ from .settings import (
     SLURM_BACKEND,
     SLURM_COMMAND_TIMEOUT_SECONDS,
     SSH_REMOTE_RUNS_DIR,
+    SYNCED_ARTIFACTS_DIR,
 )
 from .ssh_exec import run_ssh_command, scp_upload, shell_quote
 from .storage import enforce_allowed_path
 
 PIPELINE_RUNNER = REPO_ROOT / "run_pipeline.py"
+PIPELINE_ASSETS_DIR = REPO_ROOT / "pipeline_assets"
+# Config keys whose file run_pipeline.py copies or executes; see enforce_code_paths.
+CODE_PATH_KEYS = (
+    "template_path",
+    "nmf_script_path",
+    "post_nmf_script_path",
+    "post_nmf_notebook_path",
+    "rcausal_script_path",
+    "rcausal_notebook_path",
+    "mlp_script_path",
+    "mlp_input_builder_script",
+    "protocol_script_path",
+)
 LEGACY_RUN_BOUND_PATH_KEYS = ("run_dir", "output_dir", "ref_model_dir", "rcausal_output_dir")
 LEGACY_RUN_BOUND_SLURM_KEYS = ("output", "error")
 # run_name becomes a directory on the API host and on HPG; keep in sync with run_pipeline.RUN_NAME_PATTERN.
@@ -111,19 +127,55 @@ def normalize_legacy_run_bound_paths(run_name: str, config: Dict[str, Any]) -> D
     return normalized
 
 
+def enforce_code_paths(config: Dict[str, Any]) -> None:
+    """Reject script, notebook and template paths outside pipeline_assets/.
+
+    run_pipeline.py copies the template into the run folder on the API host and the job executes
+    every one of these files, so an arbitrary path would let any signed-in user read files on the
+    API host (through the run's artifacts) or run code as the service account.
+    """
+    assets_root = PIPELINE_ASSETS_DIR.resolve()
+    for key in CODE_PATH_KEYS:
+        value = config.get(key)
+        if value in (None, ""):
+            continue
+        if not isinstance(value, str):
+            raise ValueError(f"{key} must be a path inside pipeline_assets/.")
+        candidate = Path(value)
+        if not candidate.is_absolute():
+            if ".." in candidate.parts:
+                raise ValueError(f"{key} must be a path inside pipeline_assets/; got {value!r}")
+            candidate = REPO_ROOT / candidate
+        resolved = candidate.resolve()
+        if assets_root not in resolved.parents:
+            raise ValueError(f"{key} must be a path inside pipeline_assets/; got {value!r}")
+
+
+def _is_same_or_ancestor(path: Path, other: Path) -> bool:
+    return path == other or path in other.parents
+
+
 def resolve_run_paths(run_name: str, config: Dict[str, Any]) -> tuple[Path, Path, Dict[str, Any]]:
     validate_run_name(run_name)
     config = normalize_legacy_run_bound_paths(run_name, config)
+    enforce_code_paths(config)
+    runs_root = RUNS_DIR.resolve()
+    run_dir = runs_root / run_name
     requested_run_dir = config.get("run_dir")
-    run_dir = Path(requested_run_dir) if requested_run_dir else RUNS_DIR / run_name
-    if not run_dir.is_absolute():
-        if run_dir.parts and run_dir.parts[0] == "runs":
-            run_dir = RUNS_DIR / Path(*run_dir.parts[1:])
-        else:
-            run_dir = REPO_ROOT / run_dir
-    # Strictly below RUNS_DIR: run_dir == RUNS_DIR would bundle (and later clean up) every run.
-    if RUNS_DIR.resolve() not in run_dir.resolve().parents:
-        raise ValueError("run_dir must be a directory inside RUNS_DIR")
+    if requested_run_dir:
+        requested = Path(requested_run_dir)
+        if not requested.is_absolute():
+            if requested.parts and requested.parts[0] == "runs":
+                requested = RUNS_DIR / Path(*requested.parts[1:])
+            else:
+                requested = REPO_ROOT / requested
+        # Each run owns RUNS_DIR/<run_name>: pointing run_dir anywhere else would overwrite
+        # another run's config or bundle (and later clean up) folders the run does not own.
+        if requested.resolve() != run_dir:
+            raise ValueError(f"run_dir must be RUNS_DIR/{run_name}")
+    for reserved in (DATA_UPLOADS_DIR.resolve(), SYNCED_ARTIFACTS_DIR.resolve()):
+        if _is_same_or_ancestor(run_dir, reserved):
+            raise ValueError(f"run_name '{run_name}' is reserved; choose another name.")
 
     # Pin run_dir in the config: without it run_pipeline.py falls back to <repo>/runs/<run_name>,
     # which differs from RUNS_DIR whenever RUNS_DIR is configured elsewhere.
@@ -133,7 +185,37 @@ def resolve_run_paths(run_name: str, config: Dict[str, Any]) -> tuple[Path, Path
         output_dir = str(run_dir / "outputs")
         config["output_dir"] = output_dir
     enforce_allowed_path(Path(output_dir), ARTIFACT_ROOTS)
+    enforce_output_dir(run_name, Path(output_dir))
     return run_dir, Path(output_dir), config
+
+
+def enforce_output_dir(run_name: str, output_dir: Path) -> None:
+    """Keep output_dir away from folders the artifact endpoints must not expose.
+
+    output_dir is what /runs/{id}/artifacts browses, so it may not be the runs root, the upload
+    store or the synced-artifact store (or a folder above them). Whether it may sit inside another
+    run's folder depends on who owns that run, which main.py checks (see output_dir_run_owner).
+    """
+    resolved = output_dir.resolve()
+    runs_root = RUNS_DIR.resolve()
+    for protected in (runs_root, DATA_UPLOADS_DIR.resolve(), SYNCED_ARTIFACTS_DIR.resolve()):
+        if _is_same_or_ancestor(resolved, protected):
+            raise ValueError("output_dir may not be the runs folder, the upload store or a folder above them.")
+    for private in (DATA_UPLOADS_DIR.resolve(), SYNCED_ARTIFACTS_DIR.resolve()):
+        if private in resolved.parents:
+            raise ValueError("output_dir may not be inside the upload store or the synced-artifact store.")
+
+
+def output_dir_run_name(run_name: str, output_dir: Path) -> Optional[str]:
+    """Name of the other run whose folder output_dir sits in, if any (None for shared folders)."""
+    resolved = output_dir.resolve()
+    runs_root = RUNS_DIR.resolve()
+    if runs_root not in resolved.parents:
+        return None
+    folder = resolved.relative_to(runs_root).parts[0]
+    if folder == run_name or not run_name_exists(folder):
+        return None
+    return folder
 
 
 def prepare_run(run_name: str, config: Dict[str, Any], submit: bool) -> Tuple[str, str, str, Optional[str]]:

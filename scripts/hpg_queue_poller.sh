@@ -103,7 +103,8 @@ grep -E '^#SBATCH --(output|error)=' "$target_dir/submit.sh" | sed -E 's/^#SBATC
   | while IFS= read -r log_path; do mkdir -p "$(dirname "$log_path")"; done
 
 submit_out="$tmpdir/sbatch.out"
-if ! sbatch "$target_dir/submit.sh" > "$submit_out" 2>&1; then
+# sbatch exports this environment into the job by default; keep the API token out of it.
+if ! env -u QUEUE_POLLER_TOKEN sbatch "$target_dir/submit.sh" > "$submit_out" 2>&1; then
   err_msg="$(tr '\n' ' ' < "$submit_out" | sed 's/"/\\"/g')"
   curl_retry -fsS -X POST \
     -H "@$auth_header" \
