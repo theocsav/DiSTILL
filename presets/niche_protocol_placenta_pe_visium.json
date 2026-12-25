@@ -236,6 +236,94 @@
         "mem": "64G",
         "time": "48:00:00"
       }
+    },
+    {
+      "name": "classifier_linear_svm",
+      "stage": "compare",
+      "args": [
+        "--rank-file",
+        "{protocol_output_dir}/rank/rank_selection.json",
+        "--design",
+        "primary",
+        "--classifier",
+        "linear_svm",
+        "--permutations",
+        "200",
+        "--audit-fold",
+        "-1"
+      ],
+      "slurm": {
+        "cpus_per_task": 16,
+        "mem": "64G",
+        "time": "48:00:00"
+      },
+      "note": "Classifier sensitivity added 2026-12-19, before any placenta result; same settings as the other organs."
+    },
+    {
+      "name": "classifier_rbf_svm",
+      "stage": "compare",
+      "args": [
+        "--rank-file",
+        "{protocol_output_dir}/rank/rank_selection.json",
+        "--design",
+        "primary",
+        "--classifier",
+        "rbf_svm",
+        "--permutations",
+        "200",
+        "--audit-fold",
+        "-1"
+      ],
+      "slurm": {
+        "cpus_per_task": 16,
+        "mem": "64G",
+        "time": "48:00:00"
+      },
+      "note": "Classifier sensitivity added 2026-12-19, before any placenta result; same settings as the other organs."
+    },
+    {
+      "name": "classifier_random_forest",
+      "stage": "compare",
+      "args": [
+        "--rank-file",
+        "{protocol_output_dir}/rank/rank_selection.json",
+        "--design",
+        "primary",
+        "--classifier",
+        "random_forest",
+        "--permutations",
+        "200",
+        "--audit-fold",
+        "-1"
+      ],
+      "slurm": {
+        "cpus_per_task": 16,
+        "mem": "64G",
+        "time": "48:00:00"
+      },
+      "note": "Classifier sensitivity added 2026-12-19, before any placenta result; same settings as the other organs."
+    },
+    {
+      "name": "classifier_mlp",
+      "stage": "compare",
+      "args": [
+        "--rank-file",
+        "{protocol_output_dir}/rank/rank_selection.json",
+        "--design",
+        "primary",
+        "--classifier",
+        "mlp",
+        "--permutations",
+        "200",
+        "--audit-fold",
+        "-1"
+      ],
+      "slurm": {
+        "cpus_per_task": 16,
+        "mem": "64G",
+        "time": "48:00:00"
+      },
+      "note": "Classifier sensitivity added 2026-12-19, before any placenta result; same settings as the other organs."
     }
   ],
   "provenance": "deliverables/placenta_preeclampsia_visium/hpg_submit_placenta_protocol.sh; scripts/niche_protocol_inputs/placenta/placenta_author_reference.py",

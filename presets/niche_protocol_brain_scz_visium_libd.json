@@ -1,0 +1,242 @@
+{
+  "id": "niche_protocol_brain_scz_visium_libd",
+  "label": "Brain cortex Visium NTC/SCZ (GSE307403), cross-organ niche protocol, LIBD reference with shared cell2location settings",
+  "organ": "brain",
+  "platform": "visium",
+  "run_name": "niche_protocol_brain_scz_visium_libd",
+  "stages": [
+    "niche_protocol"
+  ],
+  "protocol_prepared_dir": "/blue/kejun.huang/vasco.hinostroza/brain_hpg/deliverables/brain_visium_feasibility/prepared/full",
+  "protocol_abundances_dir": "/blue/kejun.huang/vasco.hinostroza/brain_libd_ref/cell2location/full",
+  "protocol_common_args": [
+    "--control",
+    "NTC",
+    "--case",
+    "SCZ"
+  ],
+  "protocol_runs": [
+    {
+      "name": "rank",
+      "stage": "select-rank",
+      "args": [],
+      "slurm": {
+        "cpus_per_task": 16,
+        "mem": "64G",
+        "time": "24:00:00"
+      }
+    },
+    {
+      "name": "checks_rank_selected",
+      "stage": "compare",
+      "args": [
+        "--rank-file",
+        "{protocol_output_dir}/rank/rank_selection.json",
+        "--permutations",
+        "1000",
+        "--shuffles",
+        "100"
+      ],
+      "slurm": {
+        "cpus_per_task": 16,
+        "mem": "48G",
+        "time": "48:00:00"
+      }
+    },
+    {
+      "name": "checks_rank4",
+      "stage": "compare",
+      "args": [
+        "--rank",
+        "4",
+        "--permutations",
+        "1000",
+        "--shuffles",
+        "100",
+        "--audit-fold",
+        "-1"
+      ],
+      "slurm": {
+        "cpus_per_task": 16,
+        "mem": "48G",
+        "time": "48:00:00"
+      }
+    },
+    {
+      "name": "repeated_splits",
+      "stage": "compare",
+      "args": [
+        "--rank-file",
+        "{protocol_output_dir}/rank/rank_selection.json",
+        "--repeat-splits",
+        "10",
+        "--split-folds",
+        "5"
+      ],
+      "slurm": {
+        "cpus_per_task": 4,
+        "mem": "32G",
+        "time": "72:00:00"
+      }
+    },
+    {
+      "name": "tuned_c",
+      "stage": "compare",
+      "args": [
+        "--rank-file",
+        "{protocol_output_dir}/rank/rank_selection.json",
+        "--tune-c",
+        "--audit-fold",
+        "-1"
+      ],
+      "slurm": {
+        "cpus_per_task": 4,
+        "mem": "32G",
+        "time": "72:00:00"
+      }
+    },
+    {
+      "name": "tile500",
+      "stage": "compare",
+      "args": [
+        "--rank-file",
+        "{protocol_output_dir}/rank/rank_selection.json",
+        "--tile-um",
+        "500",
+        "--shuffles",
+        "100",
+        "--audit-fold",
+        "-1"
+      ],
+      "slurm": {
+        "cpus_per_task": 16,
+        "mem": "48G",
+        "time": "48:00:00"
+      }
+    },
+    {
+      "name": "tile2000",
+      "stage": "compare",
+      "args": [
+        "--rank-file",
+        "{protocol_output_dir}/rank/rank_selection.json",
+        "--tile-um",
+        "2000",
+        "--shuffles",
+        "100",
+        "--audit-fold",
+        "-1"
+      ],
+      "slurm": {
+        "cpus_per_task": 16,
+        "mem": "48G",
+        "time": "48:00:00"
+      }
+    },
+    {
+      "name": "sensitivity_log_cpm",
+      "stage": "compare",
+      "args": [
+        "--rank-file",
+        "{protocol_output_dir}/rank/rank_selection.json",
+        "--expression",
+        "log_cpm",
+        "--audit-fold",
+        "-1"
+      ],
+      "slurm": {
+        "cpus_per_task": 4,
+        "mem": "96G",
+        "time": "24:00:00"
+      }
+    },
+    {
+      "name": "classifier_linear_svm",
+      "stage": "compare",
+      "args": [
+        "--rank-file",
+        "{protocol_output_dir}/rank/rank_selection.json",
+        "--classifier",
+        "linear_svm",
+        "--permutations",
+        "200",
+        "--audit-fold",
+        "-1"
+      ],
+      "slurm": {
+        "cpus_per_task": 16,
+        "mem": "48G",
+        "time": "48:00:00"
+      }
+    },
+    {
+      "name": "classifier_rbf_svm",
+      "stage": "compare",
+      "args": [
+        "--rank-file",
+        "{protocol_output_dir}/rank/rank_selection.json",
+        "--classifier",
+        "rbf_svm",
+        "--permutations",
+        "200",
+        "--audit-fold",
+        "-1"
+      ],
+      "slurm": {
+        "cpus_per_task": 16,
+        "mem": "48G",
+        "time": "48:00:00"
+      }
+    },
+    {
+      "name": "classifier_random_forest",
+      "stage": "compare",
+      "args": [
+        "--rank-file",
+        "{protocol_output_dir}/rank/rank_selection.json",
+        "--classifier",
+        "random_forest",
+        "--permutations",
+        "200",
+        "--audit-fold",
+        "-1"
+      ],
+      "slurm": {
+        "cpus_per_task": 16,
+        "mem": "48G",
+        "time": "48:00:00"
+      }
+    },
+    {
+      "name": "classifier_mlp",
+      "stage": "compare",
+      "args": [
+        "--rank-file",
+        "{protocol_output_dir}/rank/rank_selection.json",
+        "--classifier",
+        "mlp",
+        "--permutations",
+        "200",
+        "--audit-fold",
+        "-1"
+      ],
+      "slurm": {
+        "cpus_per_task": 16,
+        "mem": "48G",
+        "time": "48:00:00"
+      }
+    }
+  ],
+  "provenance": "Same runs as niche_protocol_brain_scz_visium, on abundances from niche_protocol_brain_scz_cell2loc_gpu; adds the classifier-swap runs (200 permutations) used for the other organs.",
+  "report_notes": "",
+  "slurm": {
+    "enabled": true,
+    "job_name": "niche_protocol_brain_scz_visium_libd",
+    "account": "kejun.huang",
+    "qos": "kejun.huang-b",
+    "cpus_per_task": 16,
+    "mem": "64gb",
+    "time": "48:00:00",
+    "conda_env": "/blue/kejun.huang/vasco.hinostroza/nicherunner/conda/envs/ibd_cosmx_k4"
+  }
+}

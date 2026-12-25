@@ -72,6 +72,26 @@
         "mem": "64G",
         "time": "24:00:00"
       }
+    },
+    {
+      "name": "physical_1000_k12",
+      "stage": "compare",
+      "args": [
+        "--rank",
+        "12",
+        "--permutations",
+        "1000",
+        "--shuffles",
+        "100",
+        "--audit-fold",
+        "-1"
+      ],
+      "slurm": {
+        "cpus_per_task": 16,
+        "mem": "64G",
+        "time": "24:00:00"
+      },
+      "note": "Sensitivity added 2026-12-19: the label-free rank rule gives k=12 on the section-wise abundances; the accepted (published) skin setting k=9 stays primary."
     }
   ],
   "provenance": "deliverables/skin_shared_protocol/hpg_submit_skin_robustness.sh (physical set)",

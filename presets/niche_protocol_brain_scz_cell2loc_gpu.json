@@ -1,0 +1,32 @@
+{
+  "id": "niche_protocol_brain_scz_cell2loc_gpu",
+  "label": "Brain cortex GSE307403 Visium, section-wise cell2location, LIBD spatialDLPFC snRNA-seq reference, shared settings (GPU)",
+  "organ": "brain",
+  "platform": "visium",
+  "run_name": "niche_protocol_brain_scz_cell2loc_gpu",
+  "stages": [
+    "visium_cell2loc"
+  ],
+  "visium_project_root": "/blue/kejun.huang/vasco.hinostroza/brain_libd_ref",
+  "visium_reference_name": "brain_libd_reference.h5ad",
+  "visium_cell2loc_accelerator": "gpu",
+  "provenance": "Refit 2026-12-19 with the settings shared by skin, kidney and placenta (N=1, 500 posterior samples, full batch) and the LIBD spatialDLPFC snRNA-seq reference (Huuki-Myers et al. 2024), replacing the 4-donor SEA-AD pilot reference fitted with N=8 and 50 samples. Sections: the 56 QC-pass donors (prepared/full is a link to the brain prepared sections). Executed on HPG as reference job 55989032 and section array 55991083 (both GPU). A CPU attempt (30 s/epoch for the reference, 5.7 s/epoch per section) was cancelled before producing any output.",
+  "visium_section_slurm": {
+    "cpus_per_task": 4,
+    "mem": "24G",
+    "time": "04:00:00",
+    "qos": "kejun.huang",
+    "gres": "gpu:l4:1"
+  },
+  "slurm": {
+    "enabled": true,
+    "job_name": "niche_protocol_brain_scz_cell2loc_gpu",
+    "account": "kejun.huang",
+    "qos": "kejun.huang",
+    "gres": "gpu:l4:1",
+    "cpus_per_task": 4,
+    "mem": "96gb",
+    "time": "24:00:00",
+    "conda_env": "/blue/kejun.huang/vasco.hinostroza/nicherunner/conda/envs/ibd_cosmx_k4"
+  }
+}
